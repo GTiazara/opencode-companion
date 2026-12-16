@@ -1,10 +1,10 @@
 {
   "name": "opencode-companion",
-  "displayName": "OpenCode Companion",
+  "displayName": "OpenCode Prompt GUI",
   "icon": "media/marketplace-icon.png",
   "description": "%extension.description%",
   "version": "0.1.0",
-  "publisher": "pgskipper",
+  "publisher": "gtiazara",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -32,7 +32,7 @@
       "activitybar": [
         {
           "id": "opencodeCompanion",
-          "title": "OpenCode Companion",
+          "title": "OpenCode Prompt GUI",
           "icon": "media/icon.svg"
         }
       ]

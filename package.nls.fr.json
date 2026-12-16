@@ -1,5 +1,5 @@
 {
   "extension.description": "Chat OpenCode pour VS Code et VSCodium",
-  "command.open": "OpenCode Companion: ouvrir le chat",
-  "command.chooseFolder": "OpenCode Companion: choisir le dossier"
+  "command.open": "OpenCode Prompt GUI: ouvrir le chat",
+  "command.chooseFolder": "OpenCode Prompt GUI: choisir le dossier"
 }
