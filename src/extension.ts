@@ -22,10 +22,7 @@ function modelKey(model: ModelRef): string {
 export function supportsOpenCodeVersion(version: string): boolean {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
   if (!match) return false;
-  const major = BigInt(match[1]!);
-  const minor = BigInt(match[2]!);
-  const patch = BigInt(match[3]!);
-  return major > 2n || (major === 2n && (minor > 3n || (minor === 3n && patch >= 2n)));
+  return BigInt(match[1]!) >= 2n;
 }
 
 export function toChatMessages(messages: SessionMessageInfo[]): ChatMessage[] {
@@ -95,7 +92,7 @@ class Chat {
       import("@opencode/client"), import("@opencode/client/service")
     ]);
     const endpoint = await Service.discover({ version: supportsOpenCodeVersion });
-    if (!endpoint) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode 2.3.2 or newer, run 'opencode service start', then reopen the chat."));
+    if (!endpoint) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode 2.0.0 or newer, run 'opencode service start', then reopen the chat."));
     this.client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) });
   }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Allow connections to stable OpenCode services from version 2.0.0.
+
 ## 0.1.2
 
 - Updated the display name to OpenCode Prompt GUI.

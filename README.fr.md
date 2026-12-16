@@ -9,7 +9,7 @@ VSCodium. Cette extension communautaire n'est pas affiliée à OpenCode.
 
 - VS Code ou VSCodium compatible avec l'API VS Code 1.102 ou supérieure.
 - Un dossier de travail local ouvert et marqué comme fiable.
-- Un service OpenCode local en version **stable 2.3.2 ou supérieure**, démarré
+- Un service OpenCode local en version **stable 2.0.0 ou supérieure**, démarré
   avant d'ouvrir le chat :
 
   ```bash
@@ -22,7 +22,7 @@ VSCodium. Cette extension communautaire n'est pas affiliée à OpenCode.
 
 L'extension utilise le service OpenCode existant et ne le démarre, ne le
 redémarre et ne l'arrête pas. Elle utilise le client officiel 2.3.2. L'API étant
-expérimentale, les versions plus récentes du service ne sont pas garanties
+expérimentale, les autres versions du service ne sont pas garanties
 compatibles ; seule la version 2.3.2 a été testée.
 
 ## Utilisation
@@ -80,13 +80,13 @@ Vous pouvez aussi installer le VSIX depuis un terminal, en remplaçant le nom du
 fichier par celui du paquet généré :
 
 ```bash
-code --install-extension ./opencode-companion-0.1.2.vsix
+code --install-extension ./opencode-companion-0.1.3.vsix
 ```
 
 Ou avec VSCodium :
 
 ```bash
-codium --install-extension ./opencode-companion-0.1.2.vsix
+codium --install-extension ./opencode-companion-0.1.3.vsix
 ```
 
 Exécutez la commande depuis le dossier contenant le VSIX.
