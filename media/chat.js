@@ -69,7 +69,7 @@
     const article = document.createElement("article");
     article.className = `message message-${role}`;
     const label = document.createElement("strong");
-    label.textContent = role === "user" ? text.you : "OpenCode Companion";
+    label.textContent = role === "user" ? text.you : "OpenCode Prompt GUI";
     const body = document.createElement("pre");
     body.textContent = content;
     article.append(label, body);

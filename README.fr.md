@@ -1,8 +1,8 @@
-# OpenCode Companion
+# OpenCode Prompt GUI
 
 [English](README.md) | Français
 
-OpenCode Companion ajoute un chat OpenCode à la barre latérale de VS Code et
+OpenCode Prompt GUI ajoute un chat OpenCode à la barre latérale de VS Code et
 VSCodium. Cette extension communautaire n'est pas affiliée à OpenCode.
 
 ## Prérequis
@@ -28,8 +28,8 @@ compatibles ; seule la version 2.3.2 a été testée.
 ## Utilisation
 
 1. Installez l'extension et ouvrez un dossier local fiable.
-2. Cliquez sur **OpenCode Companion** dans la barre latérale, ou lancez
-   **OpenCode Companion: ouvrir le chat** depuis la palette de commandes.
+2. Cliquez sur **OpenCode Prompt GUI** dans la barre latérale, ou lancez
+   **OpenCode Prompt GUI: ouvrir le chat** depuis la palette de commandes.
 3. Choisissez un modèle et envoyez votre message. Entrée envoie le message ;
    Maj+Entrée ajoute une ligne. Le bouton **+** crée une conversation.
 4. Retrouvez les conversations dans la liste en haut du panneau. Pour en
@@ -39,7 +39,7 @@ La suppression est définitive dans OpenCode : elle supprime aussi les
 sous-conversations et interrompt toute exécution en cours. Elle n'annule pas
 les modifications de fichiers déjà effectuées.
 
-Dans un espace de travail multi-dossiers, la commande **OpenCode Companion:
+Dans un espace de travail multi-dossiers, la commande **OpenCode Prompt GUI:
 choisir le dossier** permet de changer de dossier. L'interface suit la langue
 de l'éditeur : français si elle est configurée en français, anglais sinon.
 
@@ -72,9 +72,24 @@ npm test
 npm run package
 ```
 
-Le fichier `.vsix` produit peut être installé dans VSCodium depuis la palette :
-**Extensions: Install from VSIX...**. Pour lancer une fenêtre de développement,
-ouvrez ce projet dans l'éditeur et appuyez sur F5.
+Le fichier `.vsix` produit peut être installé dans VS Code ou VSCodium depuis
+la palette : **Extensions: Install from VSIX...**. Pour lancer une fenêtre de
+développement, ouvrez ce projet dans l'éditeur et appuyez sur F5.
+
+Vous pouvez aussi installer le VSIX depuis un terminal, en remplaçant le nom du
+fichier par celui du paquet généré :
+
+```bash
+code --install-extension ./opencode-companion-0.1.2.vsix
+```
+
+Ou avec VSCodium :
+
+```bash
+codium --install-extension ./opencode-companion-0.1.2.vsix
+```
+
+Exécutez la commande depuis le dossier contenant le VSIX.
 
 ## Licence
 

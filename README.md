@@ -1,8 +1,8 @@
-# OpenCode Companion
+# OpenCode Prompt GUI
 
 English | [Français](README.fr.md)
 
-OpenCode Companion adds an OpenCode chat to the VS Code and VSCodium sidebar.
+OpenCode Prompt GUI adds an OpenCode chat to the VS Code and VSCodium sidebar.
 This community extension is not affiliated with OpenCode.
 
 ## Requirements
@@ -28,7 +28,7 @@ only version 2.3.2 has been tested.
 ## Usage
 
 1. Install the extension and open a trusted local folder.
-2. Click **OpenCode Companion** in the sidebar, or run **OpenCode Companion:
+2. Click **OpenCode Prompt GUI** in the sidebar, or run **OpenCode Prompt GUI:
    Open Chat** from the Command Palette.
 3. Choose a model and send a message. Enter sends the message; Shift+Enter
    inserts a new line. The **+** button creates a conversation.
@@ -38,7 +38,7 @@ only version 2.3.2 has been tested.
 Deletion is permanent in OpenCode: it also deletes child conversations and
 interrupts any ongoing execution. It does not undo file changes already made.
 
-In a multi-folder workspace, use **OpenCode Companion: Choose Folder** to change
+In a multi-folder workspace, use **OpenCode Prompt GUI: Choose Folder** to change
 folders. The interface follows the editor language: French for French locales,
 English otherwise.
 

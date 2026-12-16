@@ -81,7 +81,7 @@ class Chat {
   private error(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
     this.post({ type: "error", message });
-    console.error("OpenCode Companion:", error);
+    console.error("OpenCode Prompt GUI:", error);
   }
 
   async start(): Promise<void> {
@@ -374,11 +374,11 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
     const folder = selectedFolder ?? (folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick());
     if (version !== this.renderVersion) return;
     if (!folder) {
-      view.webview.html = this.notice(view.webview, vscode.l10n.t("No folder selected. Run 'OpenCode Companion: Choose Folder' from the Command Palette to try again."));
+      view.webview.html = this.notice(view.webview, vscode.l10n.t("No folder selected. Run 'OpenCode Prompt GUI: Choose Folder' from the Command Palette to try again."));
       return;
     }
     if (folder.uri.scheme !== "file") {
-      view.webview.html = this.notice(view.webview, vscode.l10n.t("OpenCode Companion requires a local folder."));
+      view.webview.html = this.notice(view.webview, vscode.l10n.t("OpenCode Prompt GUI requires a local folder."));
       return;
     }
     const webview = view.webview;
@@ -400,7 +400,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
       welcome: vscode.l10n.t("Ready to help"),
       welcomeDetail: vscode.l10n.t("Ask a question, explore your code, or describe a task."),
       message: vscode.l10n.t("Message"),
-      placeholder: vscode.l10n.t("Ask OpenCode Companion anything..."),
+      placeholder: vscode.l10n.t("Ask OpenCode Prompt GUI anything..."),
       sendHint: vscode.l10n.t("Enter to send"),
       newlineHint: vscode.l10n.t("Shift + Enter for a new line"),
       send: vscode.l10n.t("Send"),
@@ -418,7 +418,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
       <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${style}"></head>
       <body><header><div class="heading"><div class="brand"><span class="brand-mark" aria-hidden="true">&lt;/&gt;</span>
-      <div><strong>OpenCode Companion</strong><div class="status-line"><span class="status-dot" aria-hidden="true"></span>
+      <div><strong>OpenCode Prompt GUI</strong><div class="status-line"><span class="status-dot" aria-hidden="true"></span>
       <span id="status" role="status">${escapeHtml(text.connecting)}</span></div></div></div>
       <div class="actions"><button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
       <button id="refresh" class="icon-button" title="${escapeHtml(text.refresh)}" aria-label="${escapeHtml(text.refreshShort)}">&#x21bb;</button>

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Updated the display name to OpenCode Prompt GUI.
+- Refined the extension icon.
+
 ## 0.1.0
 
 - Local chat with history, streaming responses and model selection.
