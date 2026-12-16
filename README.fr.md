@@ -72,9 +72,24 @@ npm test
 npm run package
 ```
 
-Le fichier `.vsix` produit peut être installé dans VSCodium depuis la palette :
-**Extensions: Install from VSIX...**. Pour lancer une fenêtre de développement,
-ouvrez ce projet dans l'éditeur et appuyez sur F5.
+Le fichier `.vsix` produit peut être installé dans VS Code ou VSCodium depuis
+la palette : **Extensions: Install from VSIX...**. Pour lancer une fenêtre de
+développement, ouvrez ce projet dans l'éditeur et appuyez sur F5.
+
+Vous pouvez aussi installer le VSIX depuis un terminal, en remplaçant le nom du
+fichier par celui du paquet généré :
+
+```bash
+code --install-extension ./opencode-companion-0.1.2.vsix
+```
+
+Ou avec VSCodium :
+
+```bash
+codium --install-extension ./opencode-companion-0.1.2.vsix
+```
+
+Exécutez la commande depuis le dossier contenant le VSIX.
 
 ## Licence
 
