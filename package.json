@@ -1,0 +1,75 @@
+{
+  "name": "opencode-companion",
+  "displayName": "OpenCode Companion",
+  "icon": "media/marketplace-icon.png",
+  "description": "%extension.description%",
+  "version": "0.1.0",
+  "publisher": "pgskipper",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GTiazara/opencode-companion.git"
+  },
+  "bugs": {
+    "url": "https://github.com/GTiazara/opencode-companion/issues"
+  },
+  "homepage": "https://github.com/GTiazara/opencode-companion#readme",
+  "engines": {
+    "vscode": "^1.102.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "l10n": "./l10n",
+  "activationEvents": [
+    "onCommand:opencodeCompanion.open",
+    "onView:opencodeCompanion.chat"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "opencodeCompanion",
+          "title": "OpenCode Companion",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "opencodeCompanion": [
+        {
+          "id": "opencodeCompanion.chat",
+          "name": "Chat",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "opencodeCompanion.open",
+        "title": "%command.open%"
+      },
+      {
+        "command": "opencodeCompanion.chooseFolder",
+        "title": "%command.chooseFolder%"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/*.test.cjs",
+    "package": "vsce package",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "@opencode/client": "2.3.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/vscode": "1.102.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "^7.0.2"
+  }
+}

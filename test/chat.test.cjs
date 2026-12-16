@@ -1,0 +1,183 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+
+class Element {
+  constructor() {
+    this.children = [];
+    this.listeners = {};
+    this.textContent = "";
+    this.value = "";
+    this.disabled = false;
+    this.hidden = false;
+  }
+  addEventListener(type, fn) { this.listeners[type] = fn; }
+  append(...nodes) { this.children.push(...nodes); }
+  add(node) { this.append(node); }
+  replaceChildren(...nodes) {
+    this.children = nodes.flatMap(node => node.fragment ? node.children : [node]);
+  }
+  querySelector() { return this.children[1]; }
+  requestSubmit() { this.listeners.submit({ preventDefault() {} }); }
+}
+
+function setup(locale = "en") {
+  const ids = ["sessions", "models", "messages", "permissions", "status", "history-note", "error", "input", "submit", "new", "refresh", "delete", "form", "welcome"];
+  const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
+  const posted = [];
+  let onMessage;
+  const document = {
+    getElementById: id => elements[id],
+    createElement: () => new Element(),
+    createDocumentFragment: () => Object.assign(new Element(), { fragment: true })
+  };
+  class Option extends Element {
+    constructor(text, value) { super(); this.textContent = text; this.value = value; }
+  }
+  const translations = locale === "fr" ? require("../l10n/bundle.l10n.fr.json") : {};
+  const translate = value => translations[value] ?? value;
+  const chatL10n = Object.fromEntries(Object.entries({
+    newConversation: "New conversation", noModelSelected: "No model selected",
+    noModels: "No models available", unavailableModel: "{0} (unavailable)", you: "You",
+    permissionRequested: "Permission requested: {0}", allowOnce: "Allow once", reject: "Reject"
+  }).map(([key, value]) => [key, translate(value)]));
+  const context = {
+    document, Option, chatL10n, acquireVsCodeApi: () => ({ postMessage: value => posted.push(value) }),
+    window: { addEventListener: (_, listener) => { onMessage = listener; } }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../media/chat.js"), "utf8"), context);
+  return { elements, posted, receive: data => onMessage({ data }) };
+}
+
+test("streaming is rendered as text and reconciled with persisted messages", () => {
+  const { elements, receive } = setup();
+  receive({ type: "selected", sessionID: "s1" });
+  assert.equal(elements.welcome.hidden, false);
+  receive({ type: "delta", id: "m1", ordinal: 0, delta: "<script>" });
+  receive({ type: "delta", id: "m1", ordinal: 0, delta: "bonjour" });
+  assert.equal(elements.messages.children[0].children[1].textContent, "<script>bonjour");
+  assert.equal(elements.welcome.hidden, true);
+  receive({ type: "messages", messages: [{ id: "m1", role: "assistant", text: "<script>bonjour" }] });
+  assert.equal(elements.messages.children.length, 1);
+  assert.equal(elements.messages.children[0].children[1].textContent, "<script>bonjour");
+  receive({ type: "selected", sessionID: "s2" });
+  assert.equal(elements.messages.children.length, 0);
+  assert.equal(elements.welcome.hidden, false);
+});
+
+test("Enter sends a message; Shift+Enter and composition do not", () => {
+  const { elements, posted } = setup();
+  elements.input.value = "bonjour";
+  let prevented = false;
+  const keydown = elements.input.listeners.keydown;
+  keydown({ key: "Enter", shiftKey: true, isComposing: false, preventDefault() { prevented = true; } });
+  keydown({ key: "Enter", shiftKey: false, isComposing: true, preventDefault() { prevented = true; } });
+  assert.equal(prevented, false);
+  assert.equal(posted.length, 1);
+  keydown({ key: "Enter", shiftKey: false, isComposing: false, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(posted.at(-1).type, "send");
+  assert.equal(posted.at(-1).text, "bonjour");
+});
+
+test("permission actions carry the requested decision without interpreting resources as HTML", () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "permissions", permissions: [{ id: "p1", action: "shell", resources: ["<script>"] }] });
+  const section = elements.permissions.children[0];
+  assert.equal(section.children[1].textContent, "<script>");
+  section.children[2].listeners.click();
+  assert.equal(posted.at(-1).type, "permission");
+  assert.equal(posted.at(-1).requestID, "p1");
+  assert.equal(posted.at(-1).decision, "once");
+  section.children[3].listeners.click();
+  assert.equal(posted.at(-1).decision, "reject");
+});
+
+test("dynamic chat labels follow the editor language", () => {
+  for (const [locale, expected] of [
+    ["en", ["New conversation", "No models available", "Permission requested: shell", "Allow once", "Reject", "You"]],
+    ["fr", ["Nouvelle conversation", "Aucun modèle disponible", "Autorisation demandée : shell", "Autoriser une fois", "Refuser", "Vous"]]
+  ]) {
+    const { elements, receive } = setup(locale);
+    receive({ type: "sessions", sessions: [], truncated: false });
+    receive({ type: "models", models: [] });
+    receive({ type: "permissions", permissions: [{ id: "p1", action: "shell", resources: [] }] });
+    receive({ type: "messages", messages: [{ id: "m1", role: "user", text: "Hello" }] });
+    const section = elements.permissions.children[0];
+    assert.deepEqual([
+      elements.sessions.children[0].textContent, elements.models.children[0].textContent,
+      section.children[0].textContent, section.children[2].textContent,
+      section.children[3].textContent, elements.messages.children[0].children[0].textContent
+    ], expected);
+  }
+});
+
+test("send failure preserves the draft and allows retry", () => {
+  const { elements, posted, receive } = setup();
+  elements.input.value = "bonjour";
+  elements.form.listeners.submit({ preventDefault() {} });
+  assert.equal(elements.submit.disabled, true);
+  assert.equal(posted.at(-1).text, "bonjour");
+  receive({ type: "sendFailed" });
+  assert.equal(elements.submit.disabled, false);
+  assert.equal(elements.input.value, "bonjour");
+});
+
+test("model choices are shown and a failed change restores the previous model", () => {
+  const { elements, posted, receive } = setup();
+  const first = '["provider","first"]';
+  const second = '["provider","second"]';
+  receive({ type: "models", models: [
+    { key: first, providerID: "provider", name: "First" },
+    { key: second, providerID: "provider", name: "Second" }
+  ] });
+  receive({ type: "modelSelection", key: first, label: "provider / first" });
+  receive({ type: "selected", sessionID: "session" });
+  assert.equal(elements.models.value, first);
+  assert.equal(elements.models.children[2].textContent, "provider / Second");
+  elements.models.value = second;
+  elements.models.listeners.change();
+  assert.equal(posted.at(-1).type, "model");
+  assert.equal(posted.at(-1).modelKey, second);
+  assert.equal(posted.at(-1).sessionID, "session");
+  assert.equal(elements.submit.disabled, true);
+  receive({ type: "modelSelection", key: first, label: "provider / first" });
+  receive({ type: "modelChangeFailed" });
+  assert.equal(elements.models.value, first);
+  assert.equal(elements.submit.disabled, false);
+});
+
+test("the history limit notice does not replace connection status and clears after refresh", () => {
+  const { elements, receive } = setup();
+  receive({ type: "status", message: "Connecté" });
+  receive({ type: "sessions", sessions: [], truncated: true });
+  assert.equal(elements.status.textContent, "Connecté");
+  assert.equal(elements["history-note"].hidden, false);
+  receive({ type: "sessions", sessions: [], truncated: false });
+  assert.equal(elements["history-note"].hidden, true);
+});
+
+test("delete keeps the conversation on cancellation and clears it only after success", () => {
+  const { elements, posted, receive } = setup();
+  assert.equal(elements.delete.disabled, true);
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "Test" }, { id: "s2", title: "Autre" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1" });
+  receive({ type: "messages", messages: [{ id: "m1", role: "user", text: "Bonjour" }] });
+  assert.equal(elements.delete.disabled, false);
+  elements.delete.listeners.click();
+  assert.equal(posted.at(-1).type, "delete");
+  assert.equal(posted.at(-1).sessionID, "s1");
+  assert.equal(elements.sessions.disabled, true);
+  receive({ type: "deleteFinished" });
+  assert.equal(elements.messages.children.length, 1);
+  assert.equal(elements.delete.disabled, false);
+  elements.delete.listeners.click();
+  receive({ type: "deleted", sessionID: "s1" });
+  receive({ type: "deleteFinished" });
+  assert.equal(elements.messages.children.length, 0);
+  assert.equal(elements.welcome.hidden, false);
+  assert.equal(elements.delete.disabled, true);
+  assert.deepEqual(elements.sessions.children.map(option => option.value), ["", "s2"]);
+});

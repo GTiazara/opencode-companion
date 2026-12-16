@@ -1,0 +1,81 @@
+# OpenCode Companion
+
+[English](README.md) | Français
+
+OpenCode Companion ajoute un chat OpenCode à la barre latérale de VS Code et
+VSCodium. Cette extension communautaire n'est pas affiliée à OpenCode.
+
+## Prérequis
+
+- VS Code ou VSCodium compatible avec l'API VS Code 1.102 ou supérieure.
+- Un dossier de travail local ouvert et marqué comme fiable.
+- Un service OpenCode local en version **stable 2.3.2 ou supérieure**, démarré
+  avant d'ouvrir le chat :
+
+  ```bash
+  opencode service start
+  ```
+
+- Un modèle et, si nécessaire, un compte ou une clé configurés dans OpenCode.
+  Pour connecter un fournisseur, utilisez `opencode auth login` dans un
+  terminal. Ne partagez jamais vos clés dans le chat.
+
+L'extension utilise le service OpenCode existant et ne le démarre, ne le
+redémarre et ne l'arrête pas. Elle utilise le client officiel 2.3.2. L'API étant
+expérimentale, les versions plus récentes du service ne sont pas garanties
+compatibles ; seule la version 2.3.2 a été testée.
+
+## Utilisation
+
+1. Installez l'extension et ouvrez un dossier local fiable.
+2. Cliquez sur **OpenCode Companion** dans la barre latérale, ou lancez
+   **OpenCode Companion: ouvrir le chat** depuis la palette de commandes.
+3. Choisissez un modèle et envoyez votre message. Entrée envoie le message ;
+   Maj+Entrée ajoute une ligne. Le bouton **+** crée une conversation.
+4. Retrouvez les conversations dans la liste en haut du panneau. Pour en
+   supprimer une, sélectionnez-la, cliquez sur la corbeille et confirmez.
+
+La suppression est définitive dans OpenCode : elle supprime aussi les
+sous-conversations et interrompt toute exécution en cours. Elle n'annule pas
+les modifications de fichiers déjà effectuées.
+
+Dans un espace de travail multi-dossiers, la commande **OpenCode Companion:
+choisir le dossier** permet de changer de dossier. L'interface suit la langue
+de l'éditeur : français si elle est configurée en français, anglais sinon.
+
+## Sécurité et confidentialité
+
+L'extension communique avec le service OpenCode local. Selon votre configuration
+OpenCode et le fournisseur de modèle choisi, vos messages et des éléments de
+votre projet peuvent être transmis à ce fournisseur. Consultez ses conditions
+avant utilisation.
+
+OpenCode peut lire et modifier des fichiers ou exécuter des commandes selon sa
+configuration et les permissions accordées. Vérifiez chaque demande
+d'autorisation avant de l'accepter.
+
+## Limites
+
+- Les 100 conversations racines les plus récentes du dossier sont proposées.
+- Les pièces jointes, les variantes de modèle, les formulaires interactifs et
+  l'affichage détaillé des outils ne sont pas encore pris en charge.
+- Les réponses sont affichées en texte brut. Un modèle présent dans la liste
+  peut nécessiter une authentification auprès de son fournisseur.
+
+## Développement et paquet local
+
+Avec Node.js 22 ou supérieur :
+
+```bash
+npm ci
+npm test
+npm run package
+```
+
+Le fichier `.vsix` produit peut être installé dans VSCodium depuis la palette :
+**Extensions: Install from VSIX...**. Pour lancer une fenêtre de développement,
+ouvrez ce projet dans l'éditeur et appuyez sur F5.
+
+## Licence
+
+[MIT](LICENSE). Les mentions des dépendances sont fournies dans le paquet.

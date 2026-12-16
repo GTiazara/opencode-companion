@@ -1,0 +1,5 @@
+{
+  "extension.description": "OpenCode chat for VS Code and VSCodium",
+  "command.open": "OpenCode Companion: Open Chat",
+  "command.chooseFolder": "OpenCode Companion: Choose Folder"
+}
