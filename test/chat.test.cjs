@@ -32,11 +32,13 @@ class Element {
 }
 
 function setup(locale = "en") {
-  const ids = ["models", "history-menu", "history-list", "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
+  const ids = ["models", "history-menu", "history-button", "history-list", "history-delete-icon",
+    "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
     "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop",
     "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
     "welcome", "jump", "retry", "copy-status"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
+  elements["history-delete-icon"].content = { cloneNode: () => new Element() };
   const posted = [];
   const listeners = new Map();
   const document = {
@@ -52,6 +54,7 @@ function setup(locale = "en") {
   const translate = value => translations[value] ?? value;
   const chatL10n = Object.fromEntries(Object.entries({
     newConversation: "New conversation", emptyHistory: "No conversations yet.", noAgent: "No agent available",
+    deleteFromHistory: "Delete conversation: {0}",
     noAgents: "No agents available", noModelSelected: "No model selected",
     noModels: "No models available", unavailableModel: "{0} (unavailable)", you: "You",
     permissionRequested: "Permission requested: {0}", allowOnce: "Allow once", reject: "Reject",
@@ -271,7 +274,7 @@ test("history menu selects a conversation and rename updates the compact title",
   const { elements, posted, receive } = setup();
   receive({ type: "sessions", sessions: [{ id: "s1", title: "First" }, { id: "s2", title: "Second" }], truncated: false });
   elements["history-menu"].open = true;
-  elements["history-list"].children[1].listeners.click();
+  elements["history-list"].children[1].children[0].click();
   assert.equal(elements["history-menu"].open, false);
   assert.equal(posted.at(-1).type, "select");
   assert.equal(posted.at(-1).sessionID, "s2");
@@ -282,7 +285,7 @@ test("history menu selects a conversation and rename updates the compact title",
   receive({ type: "renamed", sessionID: "s2", title: "Updated" });
   receive({ type: "renameFinished" });
   assert.equal(elements["conversation-title"].textContent, "Updated");
-  assert.equal(elements["history-list"].children[1].textContent, "Updated");
+  assert.equal(elements["history-list"].children[1].children[0].textContent, "Updated");
 });
 
 test("Escape stops the active response", () => {
@@ -327,6 +330,6 @@ test("delete keeps the conversation on cancellation and clears it only after suc
   assert.equal(elements.messages.children.length, 0);
   assert.equal(elements.welcome.hidden, false);
   assert.equal(elements.delete.disabled, true);
-  assert.deepEqual(elements["history-list"].children.filter(option => option.getAttribute("role") === "menuitem")
-    .map(option => option.textContent), ["Autre"]);
+  assert.deepEqual(elements["history-list"].children.filter(row => row.getAttribute("role") === "group")
+    .map(row => row.children[0].textContent), ["Autre"]);
 });

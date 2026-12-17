@@ -64,8 +64,10 @@ suivez les instructions. Ne partagez jamais vos clés dans le chat.
 3. Choisissez un agent depuis le bouton en haut du panneau. Les raccourcis
    **Build** et **Plan** du composeur modifient la même sélection quand ces
    modes sont disponibles. Choisissez aussi le modèle dans le composeur.
-4. Le bouton Historique ouvre la liste des conversations. Le menu **⋯** permet
-   de renommer, d'actualiser ou de supprimer la conversation sélectionnée.
+4. Le bouton **Historique** ouvre la liste des conversations. La corbeille
+   de chaque ligne supprime cette conversation après confirmation, sans avoir
+   à l'ouvrir. Le menu **⋯** permet de renommer, d'actualiser ou de supprimer
+   la conversation sélectionnée.
    Le bouton **+** crée une conversation. Un seul menu peut être ouvert à
    la fois. Entrée envoie le message ; Maj+Entrée ajoute une ligne ; Échap
    ferme le menu ouvert ou arrête la réponse en cours.

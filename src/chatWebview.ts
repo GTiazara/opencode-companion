@@ -44,6 +44,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     newConversation: vscode.l10n.t("New conversation"),
     refresh: vscode.l10n.t("Refresh conversations and models"),
     deleteConversation: vscode.l10n.t("Delete selected conversation"),
+    deleteFromHistory: vscode.l10n.t("Delete conversation: {0}", "{0}"),
     history: vscode.l10n.t("Conversation history"),
     historyLimit: vscode.l10n.t("The 100 most recent conversations are shown."),
     emptyHistory: vscode.l10n.t("No conversations yet."),
@@ -107,6 +108,8 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></summary>
     <div class="popover-menu history-list" role="menu" id="history-list">
     <div id="history-note" class="history-note" hidden>${escapeHtml(text.historyLimit)}</div></div></details>
+    <template id="history-delete-icon">
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></template>
     <button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
     <details id="more-menu" class="popover" name="chat-menu"><summary id="more-button" class="icon-button" title="${escapeHtml(text.more)}" aria-label="${escapeHtml(text.more)}">&#x22ef;</summary>
     <div class="popover-menu" role="menu">

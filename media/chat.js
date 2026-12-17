@@ -3,7 +3,10 @@
   const text = globalThis.chatL10n;
   const models = document.getElementById("models");
   const historyMenu = document.getElementById("history-menu");
+  const historyButton = document.getElementById("history-button");
   const historyList = document.getElementById("history-list");
+  const historyDeleteIcon = document.getElementById("history-delete-icon");
+  const historyDeleteButtons = [];
   const agentMenu = document.getElementById("agent-menu");
   const agentPicker = document.getElementById("agent-picker");
   const agentName = document.getElementById("agent-name");
@@ -78,6 +81,10 @@
     return execution?.state === "running" || execution?.state === "retrying";
   }
 
+  function isBusy() {
+    return sending || changingModel || changingAgent || deleting || renaming;
+  }
+
   function duration(ms) {
     return text.duration.replace("{0}", seconds.format(Math.floor(Math.max(0, ms) / 1000)));
   }
@@ -98,7 +105,7 @@
   }
 
   function syncControls() {
-    const busy = sending || changingModel || changingAgent || deleting || renaming;
+    const busy = isBusy();
     submit.hidden = running();
     submit.disabled = busy || running() || stopping;
     stop.hidden = !running();
@@ -108,6 +115,7 @@
     newButton.disabled = busy;
     refreshButton.disabled = busy;
     deleteButton.disabled = busy || !selected;
+    for (const button of historyDeleteButtons) button.disabled = busy;
     renameButton.disabled = busy || !selected;
     models.disabled = busy || !modelsReady || modelList.length === 0;
     const agentDisabled = busy || running() || stopping || !agentsReady || agentListData.length === 0;
@@ -122,6 +130,7 @@
 
   function renderHistory() {
     historyList.replaceChildren();
+    historyDeleteButtons.length = 0;
     if (!sessionList.length) {
       const empty = document.createElement("div");
       empty.className = "menu-empty";
@@ -129,17 +138,35 @@
       historyList.append(empty);
     }
     for (const session of sessionList) {
+      const row = document.createElement("div");
+      row.className = "history-row";
+      row.setAttribute("role", "group");
       const option = document.createElement("button");
       option.type = "button";
       option.className = "menu-item";
       option.setAttribute("role", "menuitem");
       option.textContent = session.title;
       option.addEventListener("click", () => {
-        if (newButton.disabled) return;
+        if (isBusy()) return;
         historyMenu.open = false;
         if (session.id !== selected) send({ type: "select", sessionID: session.id });
       });
-      historyList.append(option);
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-button history-delete";
+      remove.disabled = isBusy();
+      remove.setAttribute("role", "menuitem");
+      remove.title = text.deleteFromHistory.replace("{0}", () => session.title);
+      remove.setAttribute("aria-label", remove.title);
+      remove.append(historyDeleteIcon.content.cloneNode(true));
+      remove.addEventListener("click", () => {
+        historyButton.focus();
+        requestDeletion(session.id);
+      });
+      historyDeleteButtons.push(remove);
+      row.append(option, remove);
+      historyList.append(row);
     }
     historyList.append(historyNote);
     const current = sessionList.find(session => session.id === selected);
@@ -368,12 +395,17 @@
     moreMenu.open = false;
     send({ type: "refresh" });
   });
+  function requestDeletion(sessionID) {
+    if (!sessionID || isBusy()) return;
+    deleting = true;
+    syncControls();
+    send({ type: "delete", sessionID });
+  }
+
   deleteButton.addEventListener("click", () => {
     if (!selected || deleteButton.disabled) return;
     moreMenu.open = false;
-    deleting = true;
-    syncControls();
-    send({ type: "delete", sessionID: selected });
+    requestDeletion(selected);
   });
   agentPicker.addEventListener("click", event => {
     if (agentPicker.getAttribute("aria-disabled") === "true") event.preventDefault();

@@ -64,10 +64,12 @@ Never share your keys in the chat.
 3. Choose an agent from the header button. The composer's **Build** and
    **Plan** shortcuts change the same selection when those modes are available.
    Select the model in the composer as well.
-4. Use **History** to find conversations. The **⋯** menu lets you rename,
-   refresh or delete the selected conversation. The **+** button starts a new
-   conversation. Only one menu can be open at a time. Enter sends; Shift+Enter
-   adds a line; Escape closes the open menu or stops the current response.
+4. Use **History** to find conversations. Each row has a trash button that
+   deletes the conversation after confirmation without opening it. The **⋯**
+   menu lets you rename, refresh or delete the selected conversation. The **+**
+   button starts a new conversation. Only one menu can be open at a time.
+   Enter sends; Shift+Enter adds a line; Escape closes the open menu or stops
+   the current response.
 
 While a response is running, **Stop** interrupts it in OpenCode and keeps the
 partial response. The execution status is separate from the connection status.

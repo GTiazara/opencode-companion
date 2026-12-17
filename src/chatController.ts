@@ -309,8 +309,8 @@ export class Chat {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before deleting a conversation."));
         const sessionID = message.sessionID;
-        if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
-          throw new Error(vscode.l10n.t("Select a valid conversation before deleting it."));
+        if (!this.sessions.has(sessionID)) {
+          throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
         }
         const title = this.sessionTitles.get(sessionID) || vscode.l10n.t("Untitled conversation");
         const deleteLabel = vscode.l10n.t("Delete");
@@ -320,8 +320,8 @@ export class Chat {
           deleteLabel
         );
         if (choice !== deleteLabel || this.disposed) return;
-        if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
-          throw new Error(vscode.l10n.t("The selected conversation changed; deletion was cancelled."));
+        if (!this.sessions.has(sessionID)) {
+          throw new Error(vscode.l10n.t("The conversation is no longer in the history; deletion was cancelled."));
         }
         await this.getClient().removeSession(sessionID);
         this.sessionsEpoch++;

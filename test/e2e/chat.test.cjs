@@ -11,6 +11,7 @@ const serviceInfo = { version: "2.3.2", pid: process.pid };
 const model = { providerID: "fixture", id: "chat" };
 const sessionID = "ses_fixture";
 const sessionPath = `/api/session/${sessionID}`;
+const otherSessionID = "ses_history";
 const permission = { id: "req_fixture", action: "read", resources: ["fixture.txt"] };
 const replyPath = `${sessionPath}/permission/${permission.id}/reply`;
 const partialAnswer = "Partial answer";
@@ -81,6 +82,13 @@ function openCodeFixture() {
         sessions[0].title = payload.title;
         response.writeHead(204).end();
         return;
+      case `DELETE /api/session/${otherSessionID}`: {
+        const index = sessions.findIndex(session => session.id === otherSessionID);
+        if (index < 0) return response.writeHead(404).end();
+        sessions.splice(index, 1);
+        response.writeHead(204).end();
+        return;
+      }
       case `POST ${sessionPath}/prompt`:
         messages.push({ id: `msg_user_${messages.length}`, type: "user", text: payload.text });
         running = true;
@@ -140,6 +148,7 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
         "update.mode": "none",
         "workbench.enableExperiments": false,
         "workbench.startupEditor": "none",
+        "window.dialogStyle": "custom",
         "workbench.colorTheme": process.env.VSCODE_TEST_THEME || "Dark Modern"
       }))
     ]);
@@ -286,6 +295,7 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await input.waitFor({ state: "hidden" });
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide);
     fixture.sessions[0].title = "Renamed outside VS Code";
+    fixture.sessions.push({ id: otherSessionID, title: "Older conversation", model });
     fixture.models[0].name = "Updated test model";
     await chatIcon.click();
     await conversationTitle.getByText("Renamed outside VS Code", { exact: true }).waitFor({ state: "attached" });
@@ -296,7 +306,7 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 1);
     await chat.locator("#history-button").click();
-    await chat.getByRole("menuitem", { name: "Renamed outside VS Code" }).click();
+    await chat.getByRole("menuitem", { name: "Renamed outside VS Code", exact: true }).click();
     assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
 
     fixture.models[0].name = "Manually refreshed model";
@@ -306,6 +316,26 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await chat.locator("#refresh").click();
     await chatModels.getByText("fixture / Manually refreshed model", { exact: true }).waitFor({ state: "attached" });
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 2);
+
+    await chat.locator("#history-button").click();
+    const history = chat.locator("#history-list");
+    assert.equal(await history.getByRole("menuitem", { name: /^Delete conversation: / }).count(), 2);
+    const remove = history.getByRole("menuitem", { name: "Delete conversation: Older conversation", exact: true });
+    const dialog = window.locator(".monaco-dialog-box");
+    const removeRoute = `DELETE /api/session/${otherSessionID}`;
+    await remove.press("Enter");
+    await dialog.getByText('Delete "Older conversation"?', { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(fixture.count(removeRoute), 0);
+    await remove.click();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await remove.waitFor({ state: "detached" });
+    assert.equal(fixture.count(removeRoute), 1);
+    assert.equal(fixture.count(`GET /api/session/${otherSessionID}/message`), 0);
+    await history.getByRole("menuitem", { name: "Renamed outside VS Code", exact: true }).waitFor();
+    assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
+    await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
+    await input.press("Escape");
 
     await chat.getByRole("button", { name: "Retry last request" }).click();
     await stop.waitFor();
