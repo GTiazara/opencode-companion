@@ -50,6 +50,8 @@ class Chat {
   private refreshVersion = 0;
   private permissionVersion = 0;
   private disposed = false;
+  private ready = false;
+  private refreshing?: Promise<void>;
   private readonly messageListener: vscode.Disposable;
 
   constructor(private readonly webview: vscode.Webview, private readonly directory: string) {
@@ -81,10 +83,26 @@ class Chat {
     console.error("OpenCode Prompt GUI:", error);
   }
 
-  async start(): Promise<void> {
-    await this.connect();
-    void this.events();
+  refreshOnReveal(): void {
+    if (!this.ready || this.refreshing || this.disposed) return;
+    void this.refresh().catch(error => this.error(error));
+  }
+
+  private refresh(): Promise<void> {
+    return this.refreshing ??= this.loadChat().finally(() => { this.refreshing = undefined; });
+  }
+
+  private async loadChat(): Promise<void> {
+    if (!this.client) {
+      await this.connect();
+      if (this.disposed) return;
+      void this.events();
+    }
     await Promise.all([this.listSessions(), this.listModels()]);
+    const sessionID = this.sessionID;
+    if (sessionID && !this.disposed) {
+      await Promise.all([this.refreshMessages(sessionID), this.refreshPermissions(sessionID)]);
+    }
   }
 
   private async connect(): Promise<void> {
@@ -187,8 +205,9 @@ class Chat {
   }
 
   private async handle(message: Incoming): Promise<void> {
-    if (message.type === "ready") {
-      await this.start();
+    if (message.type === "ready" || message.type === "refresh") {
+      this.ready = true;
+      await this.refresh();
     } else if (message.type === "new") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before starting an OpenCode conversation."));
       const session = await this.getClient().session.create({ location: { directory: this.directory }, model: this.selectedModel });
@@ -198,6 +217,7 @@ class Chat {
       await this.select(message.sessionID);
     } else if (message.type === "delete" && typeof message.sessionID === "string") {
       try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before deleting a conversation."));
         const sessionID = message.sessionID;
         if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
           throw new Error(vscode.l10n.t("Select a valid conversation before deleting it."));
@@ -260,13 +280,6 @@ class Chat {
       if (!sessionID) throw new Error(vscode.l10n.t("No conversation selected."));
       await this.getClient().permission.reply({ sessionID, requestID: message.requestID, decision: message.decision });
       await this.refreshPermissions(sessionID);
-    } else if (message.type === "refresh") {
-      if (!this.client) {
-        await this.start();
-        return;
-      }
-      await Promise.all([this.listSessions(), this.listModels()]);
-      if (this.sessionID) await Promise.all([this.refreshMessages(this.sessionID), this.refreshPermissions(this.sessionID)]);
     }
   }
 
@@ -334,7 +347,11 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    const visibilityListener = view.onDidChangeVisibility(() => {
+      if (this.view === view && view.visible) this.chat?.refreshOnReveal();
+    });
     view.onDidDispose(() => {
+      visibilityListener.dispose();
       if (this.view === view) {
         this.renderVersion++;
         this.chat?.dispose();

@@ -3,7 +3,7 @@
   "displayName": "OpenCode Prompt GUI",
   "icon": "media/marketplace-icon.png",
   "description": "%extension.description%",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "publisher": "gtiazara",
   "private": true,
   "license": "MIT",
@@ -60,6 +60,8 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.cjs",
+    "test:e2e": "npm run build && node --test test/e2e/*.test.cjs",
+    "test:vsix": "node --test test/smoke/vsix.test.cjs",
     "package": "vsce package",
     "vscode:prepublish": "npm run build"
   },
@@ -70,6 +72,7 @@
     "@types/node": "^22.20.8",
     "@types/vscode": "1.102.0",
     "@vscode/vsce": "4.1.1",
+    "playwright-core": "1.66.0",
     "typescript": "^7.0.2"
   }
 }

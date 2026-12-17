@@ -1,0 +1,27 @@
+name: Regression tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Install VS Code and a virtual display
+        run: |
+          curl --fail --silent --show-error --location \
+            https://update.code.visualstudio.com/latest/linux-deb-x64/stable \
+            --output "$RUNNER_TEMP/code.deb"
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth "$RUNNER_TEMP/code.deb"
+      - run: xvfb-run -a npm run test:e2e
