@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1
+
+- Document the known upstream issue blocking Explorer-to-webview drops on VS Code 1.140+ (Electron 43.7.3+), and annotate the inactive Explorer URI drop code in `media/chat.js` so it can be revisited when the upstream fix ships.
+- Known upstream issue: dragging files from the VS Code Explorer directly into the chat webview does not work on VS Code 1.140+ (Electron 43.7.3+). Internal drags no longer reach cross-site webview iframes, so no `dragenter`/`dragover`/`drop` events are emitted, even with Shift ([microsoft/vscode#339036](https://github.com/microsoft/vscode/issues/339036), [#339278](https://github.com/microsoft/vscode/issues/339278)). The Explorer URI drop handling in `media/chat.js` (`droppedUris` / `resourceurls` / `text/uri-list`) is therefore inactive on affected versions; use the native **OpenCode Context** Explorer drop view. The upstream fix ([microsoft/vscode#344153](https://github.com/microsoft/vscode/pull/344153)) was still open on 2026-12-16 — revisit this note and the webview drop code when it ships.
+
 ## 0.7.0
 
 - Fix file and Explorer/tab drag-and-drop into the chat composer across arbitrary extensions and MIME types, and clarify the Shift-drag hint.

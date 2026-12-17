@@ -95,12 +95,13 @@ same conversation without replacing the previous answer or clearing your draft.
 
 Use **Add context** to attach the active file or editor selection, or choose
 files from disk. Hold **Shift** while dragging files from your system's file
-manager or the Explorer onto the chat: the input highlights and shows **Release
-to attach**. You can also type `@` followed by a name to select a workspace
-file.
+manager onto the chat: the input highlights and shows **Release to attach**.
+You can also type `@` followed by a name to select a workspace file.
 In the VS Code or VSCodium Explorer, expand **OpenCode Context** and drop
 workspace files on its row without holding Shift. The chat opens with removable
-`@file` chips and leaves your draft unchanged.
+`@file` chips and leaves your draft unchanged. Use this view instead of
+dragging files from the Explorer directly onto the chat on VS Code 1.140+
+(see Limitations).
 Each attachment appears as a removable chip before sending. The limit is
 eight items and 1 MB per dropped file.
 
@@ -140,6 +141,15 @@ approving it.
 - Model variants and interactive forms are not yet supported.
 - Completed responses render safe Markdown with highlighting for supported
   code languages. A listed model may require provider authentication.
+- Dragging files from the VS Code Explorer directly into the chat webview is
+  blocked by an upstream VS Code regression in 1.140+ (Electron 43.7.3+):
+  internal drags never reach cross-site webview iframes, even with Shift
+  ([microsoft/vscode#339036](https://github.com/microsoft/vscode/issues/339036),
+  [#339278](https://github.com/microsoft/vscode/issues/339278)). The webview
+  Explorer-URI handlers in `media/chat.js` stay in place for when
+  [microsoft/vscode#344153](https://github.com/microsoft/vscode/pull/344153)
+  ships. Until then, drop workspace files on **OpenCode Context** in the
+  Explorer, or hold **Shift** while dragging files from the system file manager.
 
 ## Development and local package
 

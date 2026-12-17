@@ -622,6 +622,11 @@
       .filter(Boolean);
   }
 
+  // Explorer URI drops into the webview are blocked upstream on VS Code 1.140+:
+  // internal drags never reach cross-site webview iframes (microsoft/vscode#339036,
+  // #339278). The fix (microsoft/vscode#344153) was still open on 2026-12-16.
+  // Revisit this handler when it ships; until then the OpenCode Context tree view
+  // (src/explorerDropView.ts) is the working Explorer drop path.
   function droppedUris(transfer) {
     const uris = [];
     const seen = new Set();
