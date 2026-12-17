@@ -97,14 +97,15 @@ même conversation, sans remplacer la réponse précédente ni effacer le brouil
 
 Le bouton **Ajouter du contexte** permet de joindre le fichier actif ou la
 sélection de l’éditeur, ou de choisir des fichiers. Maintenez **Maj** en
-glissant des fichiers depuis le gestionnaire de fichiers de votre système ou
-l’Explorateur sur le chat : le champ de saisie s’éclaire et affiche **Relâchez
-pour joindre**. Vous pouvez aussi saisir `@` suivi d’un nom pour choisir un
-fichier de l’espace de travail.
+glissant des fichiers depuis le gestionnaire de fichiers de votre système sur
+le chat : le champ de saisie s’éclaire et affiche **Relâchez pour joindre**.
+Vous pouvez aussi saisir `@` suivi d’un nom pour choisir un fichier de l’espace
+de travail.
 Dans l’Explorateur de VS Code ou de VSCodium, dépliez **Contexte OpenCode**
 et déposez les fichiers sur la ligne de cette vue sans maintenir Maj. Le chat
 s’ouvre et affiche une puce `@nom-du-fichier` pour chaque fichier joint, sans
-modifier votre brouillon.
+modifier votre brouillon. Utilisez cette vue plutôt que de glisser les fichiers
+depuis l’Explorateur directement sur le chat avec VS Code 1.140+ (voir Limites).
 Chaque fichier joint apparaît sous forme de puce retirable avant l’envoi.
 La limite est de huit éléments, avec un maximum de 1 Mo par fichier déposé.
 
@@ -156,6 +157,17 @@ d'autorisation.
 - Les réponses terminées sont rendues en Markdown sûr avec coloration des
   langages de code pris en charge. Un modèle présent dans la liste peut
   nécessiter une authentification auprès de son fournisseur.
+- Glisser des fichiers depuis l’Explorateur de VS Code directement dans le chat
+  webview est bloqué par une régression amont de VS Code 1.140+ (Electron
+  43.7.3+) : les glissements internes n’atteignent plus les iframes webview
+  cross-site, même avec Maj
+  ([microsoft/vscode#339036](https://github.com/microsoft/vscode/issues/339036),
+  [#339278](https://github.com/microsoft/vscode/issues/339278)). Les gestionnaires
+  d’URI Explorateur du webview dans `media/chat.js` restent en place pour le jour
+  où [microsoft/vscode#344153](https://github.com/microsoft/vscode/pull/344153)
+  sera livré. En attendant, déposez les fichiers sur **Contexte OpenCode** dans
+  l’Explorateur, ou maintenez **Maj** en glissant les fichiers depuis le
+  gestionnaire de fichiers du système.
 
 ## Développement et paquet local
 
