@@ -14,7 +14,12 @@ const sessionPath = `/api/session/${sessionID}`;
 const permission = { id: "req_fixture", action: "read", resources: ["fixture.txt"] };
 const replyPath = `${sessionPath}/permission/${permission.id}/reply`;
 const partialAnswer = "Partial answer";
-const savedAnswer = `${partialAnswer} completed while disconnected`;
+const savedAnswer = `${partialAnswer} continued while disconnected`;
+const started = Date.now();
+const tool = {
+  type: "tool", id: "read_fixture", name: "read",
+  state: { status: "completed", input: { file: "fixture.txt" }, content: [{ type: "text", text: "Fixture contents" }] }
+};
 
 function openCodeFixture() {
   const requests = [];
@@ -22,6 +27,7 @@ function openCodeFixture() {
   const sessions = [];
   const messages = [];
   const permissions = [];
+  let running = false;
   const models = [{ ...model, name: "Local test model", enabled: true }];
   const writeEvent = (stream, type, data) => {
     stream.write(`data: ${JSON.stringify({ type, data })}\n\n`);
@@ -35,7 +41,7 @@ function openCodeFixture() {
       let body = "";
       for await (const chunk of request) body += chunk;
       try {
-        payload = JSON.parse(body);
+        if (body) payload = JSON.parse(body);
       } catch {
         response.writeHead(400).end("Expected a JSON request");
         return;
@@ -48,6 +54,7 @@ function openCodeFixture() {
       case "GET /api/model": return json({ data: models });
       case "GET /api/model/default": return json({ data: model });
       case "GET /api/session": return json({ data: sessions, cursor: {} });
+      case "GET /api/session/active": return json({ data: running ? { [sessionID]: { type: "running" } } : {} });
       case "POST /api/session": {
         const session = { id: sessionID, title: "Test conversation", model: payload.model };
         sessions.push(session);
@@ -55,7 +62,14 @@ function openCodeFixture() {
       }
       case `POST ${sessionPath}/prompt`:
         messages.push({ id: "msg_user", type: "user", text: payload.text });
+        running = true;
+        for (const stream of streams) writeEvent(stream, "session.execution.started", { sessionID });
         return json({ data: {} });
+      case `POST ${sessionPath}/interrupt`:
+        running = false;
+        messages.at(-1).time.completed = Date.now();
+        for (const stream of streams) writeEvent(stream, "session.execution.interrupted", { sessionID, reason: "user" });
+        return json({ interrupted: true });
       case `GET ${sessionPath}/message`: return json({ data: messages, cursor: {} });
       case `GET ${sessionPath}/permission`: return json({ data: permissions });
       case `POST ${replyPath}`:
@@ -84,7 +98,7 @@ function openCodeFixture() {
   };
 }
 
-test("VS Code sends a prompt, answers a permission request, reconnects, and refreshes the chat", { timeout: 90000 }, async t => {
+test("VS Code streams activity, handles permissions, restores a running turn and stops it", { timeout: 90000 }, async t => {
   const fixture = openCodeFixture();
   const root = await mkdtemp(join(tmpdir(), "opencode-companion-e2e-"));
   const workspace = join(root, "workspace");
@@ -103,7 +117,8 @@ test("VS Code sends a prompt, answers a permission request, reconnects, and refr
         "telemetry.telemetryLevel": "off",
         "update.mode": "none",
         "workbench.enableExperiments": false,
-        "workbench.startupEditor": "none"
+        "workbench.startupEditor": "none",
+        "workbench.colorTheme": process.env.VSCODE_TEST_THEME || "Dark Modern"
       }))
     ]);
 
@@ -162,17 +177,52 @@ test("VS Code sends a prompt, answers a permission request, reconnects, and refr
       { route: `POST ${replyPath}`, payload: { decision: "reject" } }
     ]);
 
-    fixture.emit("session.text.delta", { sessionID, assistantMessageID: "msg_answer", ordinal: 0, delta: partialAnswer });
+    const stop = chat.getByRole("button", { name: "Stop" });
+    await stop.waitFor();
+    const message = { sessionID, assistantMessageID: "msg_answer" };
+    fixture.emit("session.status", {
+      sessionID, status: { type: "retry", attempt: 2, message: "Rate limited", next: Date.now() + 1000 }
+    });
+    await chat.locator("#execution-status").getByText("Retrying — Retry 2: Rate limited", { exact: true }).waitFor();
+    fixture.emit("session.status", { sessionID, status: { type: "busy" } });
+    fixture.emit("session.reasoning.delta", { ...message, ordinal: 0, delta: "Provider summary" });
+    await transcript.getByText("Provider summary", { exact: true }).waitFor();
+    fixture.emit("session.reasoning.ended", { ...message, ordinal: 0, text: "Provider summary" });
+    fixture.emit("session.tool.input.started", { ...message, id: tool.id, name: tool.name });
+    fixture.emit("session.tool.called", { ...message, id: tool.id, input: tool.state.input });
+    await transcript.getByText("read — Running", { exact: true }).waitFor();
+    fixture.emit("session.tool.success", { ...message, id: tool.id, content: tool.state.content });
+    const toolSummary = transcript.getByText("read — Succeeded", { exact: true });
+    await toolSummary.click();
+    await transcript.getByText("Fixture contents", { exact: true }).waitFor();
+    assert.ok(await toolSummary.evaluate(summary => {
+      const reference = document.createElement("span");
+      reference.style.color = "var(--vscode-descriptionForeground)";
+      document.body.append(reference);
+      const matches = getComputedStyle(summary).color === getComputedStyle(reference).color;
+      reference.remove();
+      return matches;
+    }), "tool summaries use the active editor theme");
+    fixture.emit("session.text.delta", { ...message, ordinal: 2, delta: partialAnswer });
     await transcript.getByText(partialAnswer, { exact: true }).waitFor();
     fixture.disconnect();
     await status.getByText("Disconnected - retrying in 3 seconds", { exact: true }).waitFor();
     fixture.messages.push({
-      id: "msg_answer", type: "assistant", content: [{ type: "text", text: savedAnswer }]
+      id: "msg_answer", type: "assistant", time: { created: started }, content: [
+        { type: "reasoning", text: "Provider summary", time: { completed: started } }, tool, { type: "text", text: savedAnswer }
+      ]
     });
     await status.getByText("Connected", { exact: true }).waitFor();
     await transcript.getByText(savedAnswer, { exact: true }).waitFor();
+    await transcript.getByText("read — Succeeded", { exact: true }).waitFor();
+    await chat.locator("#execution-time").getByText(/^Duration:/).waitFor();
     assert.equal(await transcript.locator("article").count(), 2);
     assert.equal(fixture.count("GET /api/event"), 2);
+    await stop.click();
+    await chat.locator("#execution-status").getByText("Interrupted", { exact: true }).waitFor();
+    await chat.getByRole("button", { name: "Send", exact: true }).waitFor();
+    await transcript.getByText(savedAnswer, { exact: true }).waitFor();
+    assert.equal(fixture.count(`POST ${sessionPath}/interrupt`), 1);
 
     await input.fill("Keep this draft");
     const listsBeforeHide = fixture.count("GET /api/session");
