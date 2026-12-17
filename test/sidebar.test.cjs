@@ -14,6 +14,7 @@ function setup() {
   const outputs = new Map();
   const invoked = [];
   let choice;
+  let inputValue = "Renamed conversation";
   const dialogs = [];
   const translations = require("../l10n/bundle.l10n.fr.json");
   const vscode = {
@@ -30,6 +31,10 @@ function setup() {
     },
     window: {
       showWarningMessage: async (...args) => { dialogs.push(args); return choice; },
+      showInputBox: async options => {
+        dialogs.push([options]);
+        return inputValue;
+      },
       registerWebviewViewProvider: (id, value, options) => {
         assert.equal(id, "opencodeCompanion.chat");
         assert.equal(options.webviewOptions.retainContextWhenHidden, true);
@@ -79,6 +84,7 @@ function setup() {
   return {
     provider, view, vscode, posted, command, invoked, dialogs, translations,
     setChoice: value => { choice = value; },
+    setInputValue: value => { inputValue = value; },
     onMessage: message => onMessage(message),
     nextOutput: type => new Promise(resolve => { outputs.set(type, resolve); }),
     setVisible: value => { view.visible = value; visibilityChanged(); },
@@ -192,16 +198,34 @@ function stubConnection(t, chat, listSessions, active = async () => ({})) {
   const listModels = t.mock.fn(async () => ({ data: [{ ...model, name: "Chat", enabled: true }] }));
   const listMessages = t.mock.fn(async () => ({ data: [], cursor: {} }));
   const listPermissions = t.mock.fn(async () => []);
+  const listAgents = t.mock.fn(async () => ({ data: [
+    { id: "build", name: "Build", mode: "primary", hidden: false, description: "Implement changes" },
+    { id: "plan", name: "Plan", mode: "primary", hidden: false, description: "Plan the work" },
+    { id: "hidden", name: "Hidden", mode: "subagent", hidden: false, description: "Internal helper" }
+  ] }));
+  const switchedAgents = [];
+  const renamedSessions = [];
+  const createdSessions = [];
   const connect = t.mock.method(chat, "connect", async () => {
     chat.client = new OpenCodeGateway({
-      session: { list: listSessions, active },
+      session: {
+        list: listSessions, active,
+        create: async input => {
+          createdSessions.push(input);
+          return { id: "created", title: "Created", agent: input.agent };
+        },
+        switchAgent: async input => { switchedAgents.push(input); },
+        update: async input => { renamedSessions.push(input); }
+      },
       model: { list: listModels, default: async () => ({ data: model }) },
       message: { list: listMessages },
-      permission: { list: listPermissions }
+      permission: { list: listPermissions },
+      agent: { list: listAgents }
     }, chat.directory);
   });
   const events = t.mock.method(chat, "events", async () => {});
-  return { connect, events, listModels, listMessages, listPermissions };
+  return { connect, events, listModels, listMessages, listPermissions, listAgents,
+    switchedAgents, renamedSessions, createdSessions };
 }
 
 test("refreshes once per reopen, not on hide or during the initial load", async t => {
@@ -235,7 +259,9 @@ test("refreshes once per reopen, not on hide or during the initial load", async 
   assert.equal(listModels.mock.callCount(), 2);
   assert.equal(listMessages.mock.callCount(), 2);
   assert.deepEqual(listPermissions.mock.calls.map(call => call.arguments), [[{ sessionID: session.id }], [{ sessionID: session.id }]]);
-  assert.deepEqual(posted.filter(message => message.type === "selected"), [{ type: "selected", sessionID: session.id }]);
+  assert.deepEqual(posted.filter(message => message.type === "selected"), [
+    { type: "selected", sessionID: session.id, title: session.title }
+  ]);
   assert.equal(connect.mock.callCount(), 1);
   assert.equal(events.mock.callCount(), 1);
 });
@@ -363,6 +389,33 @@ test("a missing active-session endpoint does not prevent reading the conversatio
   assert.equal(posted.some(message => message.type === "error"), false);
 });
 
+test("a service without agent selection still loads models and conversations", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  t.mock.method(chat, "connect", async () => {
+    chat.client = new OpenCodeGateway({
+      session: { list: async () => ({ data: [session], cursor: {} }), active: async () => ({}) },
+      model: {
+        list: async () => ({ data: [{ ...model, name: "Chat", enabled: true }] }),
+        default: async () => ({ data: model })
+      },
+      message: { list: async () => ({ data: [], cursor: {} }) },
+      permission: { list: async () => [] },
+      agent: { list: async () => {
+        throw Object.assign(new Error("Not found"), { name: "ClientError", cause: { status: 404 } });
+      } }
+    }, chat.directory);
+  });
+  t.mock.method(chat, "events", async () => {});
+  await chat.handle({ type: "ready" });
+  assert.ok(posted.some(message => message.type === "sessions"));
+  assert.ok(posted.some(message => message.type === "models"));
+  assert.ok(posted.some(message => message.type === "agents" && message.agents.length === 0));
+  assert.ok(posted.some(message => message.type === "error" &&
+    message.message === "Agent selection is not supported by this OpenCode service."));
+});
+
 test("commands missing the fields of their action are rejected before reaching OpenCode", async t => {
   const { provider, posted, onMessage, dispose } = setup();
   t.after(dispose);
@@ -380,6 +433,55 @@ test("commands missing the fields of their action are rejected before reaching O
   }
   assert.equal(interrupt.mock.callCount(), 0);
   assert.equal(prompt.mock.callCount(), 0);
+});
+
+test("the selected agent is bound to the conversation and sent through the gateway", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const current = { ...session, agent: "build" };
+  const { switchedAgents } = stubConnection(t, chat, async () => ({ data: [current], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: current.id });
+  assert.ok(posted.some(message => message.type === "agents" &&
+    message.agents.map(agent => agent.name).join(",") === "build,plan"));
+  assert.ok(posted.some(message => message.type === "agentSelection" && message.name === "build"));
+  await chat.handle({ type: "agent", sessionID: current.id, agentName: "plan" });
+  assert.deepEqual(switchedAgents, [{ sessionID: current.id, agent: "plan" }]);
+  assert.ok(posted.some(message => message.type === "agentSelection" && message.name === "plan"));
+  assert.ok(posted.some(message => message.type === "agentChanged"));
+});
+
+test("the selected agent is used when a new conversation is created", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  let sessions = [];
+  const { createdSessions } = stubConnection(t, chat, async () => ({ data: sessions, cursor: {} }));
+  await chat.handle({ type: "ready" });
+  await chat.handle({ type: "agent", sessionID: "", agentName: "plan" });
+  sessions = [{ ...session, id: "created", title: "Created", agent: "plan" }];
+  await chat.handle({ type: "new" });
+  assert.deepEqual(createdSessions, [{
+    location: { directory: "/workspace" }, model, agent: "plan"
+  }]);
+  assert.ok(posted.some(message => message.type === "selected" && message.sessionID === "created" && message.title === "Created"));
+});
+
+test("rename validates the title and updates the conversation without changing its selection", async t => {
+  const { provider, posted, setInputValue, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const { renamedSessions } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  setInputValue("  Refined title  ");
+  await chat.handle({ type: "rename", sessionID: session.id });
+  assert.deepEqual(renamedSessions, [{ sessionID: session.id, title: "Refined title" }]);
+  assert.ok(posted.some(message => message.type === "renamed" && message.title === "Refined title"));
+  assert.ok(posted.some(message => message.type === "renameFinished"));
+  assert.equal(chat.sessionID, session.id);
+  setInputValue("  ");
+  await assert.rejects(chat.handle({ type: "rename", sessionID: session.id }), /cannot be empty/);
+  assert.equal(renamedSessions.length, 1);
 });
 
 test("retry uses only the last saved prompt of the selected conversation", async t => {

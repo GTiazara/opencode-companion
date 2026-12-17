@@ -7,33 +7,67 @@ This community extension is not affiliated with OpenCode.
 
 ## Requirements
 
-- VS Code or VSCodium compatible with VS Code API 1.102 or newer.
-- An open, trusted local workspace folder.
-- A local OpenCode service running **stable version 2.0.0 or newer**. Start it
-  before opening the chat:
+**The extension alone is not enough.** Install the OpenCode CLI (stable
+version 2.0.0 or newer) and start its local service. The extension does not
+start, restart or stop the service. Use VS Code or VSCodium compatible with
+VS Code API 1.102 or newer.
 
-  ```bash
-  opencode service start
-  ```
+### 1. Install the OpenCode CLI
 
-- A model and, if required, a provider account or API key configured in
-  OpenCode. To connect a provider, run `opencode auth login` in a terminal.
-  Never share your keys in the chat.
+If OpenCode is already installed, skip to step 2. Otherwise, choose **one**
+method from the [official OpenCode documentation](https://opencode.ai/docs/#cli):
 
-The extension connects to the existing OpenCode service; it does not start,
-restart or stop it. It uses the official 2.3.2 client. The OpenCode API is
-experimental, so other service versions are not guaranteed to be compatible;
-only version 2.3.2 has been tested.
+| Method | Command to run in a terminal |
+| --- | --- |
+| Official script (Bash) | `curl -fsSL https://opencode.ai/v2/install \| bash` |
+| npm | `npm install -g @opencode/cli` |
+| Homebrew | `brew install anomalyco/tap/opencode-v2` |
+| Bun | `bun install -g --trust @opencode/cli` |
+
+On Windows, download the standalone binary from the official documentation
+and add the folder containing `opencode.exe` to your `PATH`.
+
+### 2. Check the version and service
+
+In VS Code or VSCodium, open **Terminal → New Terminal**, then run:
+
+```bash
+opencode --version
+opencode service status
+```
+
+If `opencode` is not found, check your `PATH` and restart the editor.
+If the version is 1.x, install v2. The API is experimental: only service
+version 2.3.2 has been tested with the official 2.3.2 client.
+
+If the service is stopped, start it in the same terminal and check its status:
+
+```bash
+opencode service start
+opencode service status
+```
+
+The service runs in the background. Once it is running, you can close the
+terminal and open or reopen the chat panel.
+
+### 3. Configure a model
+
+Choose an available model in OpenCode. If its provider requires an account
+or API key, run `opencode auth login` in a terminal and follow the prompts.
+Never share your keys in the chat.
 
 ## Usage
 
 1. Install the extension and open a trusted local folder.
 2. Click **OpenCode Prompt GUI** in the sidebar, or run **OpenCode Prompt GUI:
    Open Chat** from the Command Palette.
-3. Choose a model and send a message. Enter sends the message; Shift+Enter
-   inserts a new line. The **+** button creates a conversation.
-4. Use the list at the top to find conversations. To delete one, select it,
-   click the trash button and confirm.
+3. Choose an agent from the header button. The composer's **Build** and
+   **Plan** shortcuts change the same selection when those modes are available.
+   Select the model in the composer as well.
+4. Use **History** to find conversations. The **⋯** menu lets you rename,
+   refresh or delete the selected conversation. The **+** button starts a new
+   conversation. Only one menu can be open at a time. Enter sends; Shift+Enter
+   adds a line; Escape closes the open menu or stops the current response.
 
 While a response is running, **Stop** interrupts it in OpenCode and keeps the
 partial response. The execution status is separate from the connection status.
@@ -87,6 +121,11 @@ npm ci
 npm test
 npm run package
 ```
+
+Before release, run `npm run test:vsix` on a graphical Linux desktop with
+VS Code and OpenCode 2.3.2 installed. The test installs the VSIX in a temporary
+profile, loads the isolated service's catalog before opening the panel, and
+compares the displayed models with the enabled chat models without sending a prompt.
 
 Install the resulting `.vsix` in VSCodium using **Extensions: Install from
 VSIX...** in the Command Palette. To start a development window, open this

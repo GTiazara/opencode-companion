@@ -6,6 +6,9 @@ test("commands require the fields of their own variant", () => {
   assert.ok(isIncoming({ type: "retry", sessionID: "s1", messageID: "m1" }));
   assert.equal(isIncoming({ type: "retry", sessionID: "s1", text: "not an ID" }), false);
   assert.equal(isIncoming({ type: "stop" }), false);
+  assert.ok(isIncoming({ type: "agent", sessionID: "s1", agentName: "plan" }));
+  assert.equal(isIncoming({ type: "agent", sessionID: "s1" }), false);
+  assert.ok(isIncoming({ type: "rename", sessionID: "s1" }));
   assert.equal(isIncoming({ type: "permission", requestID: "p", decision: "unknown" }), false);
   assert.equal(isIncoming({ type: "constructor" }), false);
 });
@@ -14,6 +17,9 @@ test("snapshots and stream updates validate their nested data", () => {
   const part = { type: "text", ordinal: 0, text: "Hello" };
   const message = { type: "activity", sessionID: "s1", id: "m1", part };
   assert.ok(isOutgoing(message));
+  assert.ok(isOutgoing({ type: "agents", agents: [{ name: "plan", label: "Plan", description: "Plan the task" }] }));
+  assert.ok(isOutgoing({ type: "selected", sessionID: "s1", title: "Conversation" }));
+  assert.equal(isOutgoing({ type: "selected", sessionID: "s1" }), false);
   assert.equal(isOutgoing({ ...message, part: { ...part, ordinal: "0" } }), false);
   assert.equal(isOutgoing({ type: "messages", sessionID: "s1", messages: [{ role: "assistant", id: "m1" }] }), false);
 });

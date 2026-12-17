@@ -8,11 +8,15 @@ class Element {
   constructor() {
     this.children = [];
     this.listeners = {};
+    this.attributes = {};
     this.textContent = "";
     this.value = "";
     this.disabled = false;
     this.hidden = false;
   }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  click() { if (!this.disabled) this.listeners.click?.(); }
   addEventListener(type, fn) { this.listeners[type] = fn; }
   append(...nodes) {
     for (const node of nodes) node.parentNode = this;
@@ -28,12 +32,13 @@ class Element {
 }
 
 function setup(locale = "en") {
-  const ids = ["sessions", "models", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop",
-    "execution", "execution-status", "execution-time", "new", "refresh", "delete", "form", "welcome",
-    "jump", "retry", "copy-status"];
+  const ids = ["models", "history-menu", "history-list", "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
+    "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop",
+    "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
+    "welcome", "jump", "retry", "copy-status"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
   const posted = [];
-  let onMessage;
+  const listeners = new Map();
   const document = {
     documentElement: { lang: locale },
     getElementById: id => elements[id],
@@ -46,7 +51,8 @@ function setup(locale = "en") {
   const translations = locale === "fr" ? require("../l10n/bundle.l10n.fr.json") : {};
   const translate = value => translations[value] ?? value;
   const chatL10n = Object.fromEntries(Object.entries({
-    newConversation: "New conversation", noModelSelected: "No model selected",
+    newConversation: "New conversation", emptyHistory: "No conversations yet.", noAgent: "No agent available",
+    noAgents: "No agents available", noModelSelected: "No model selected",
     noModels: "No models available", unavailableModel: "{0} (unavailable)", you: "You",
     permissionRequested: "Permission requested: {0}", allowOnce: "Allow once", reject: "Reject",
     running: "Running", retrying: "Retrying", finished: "Completed", interrupted: "Interrupted",
@@ -66,12 +72,13 @@ function setup(locale = "en") {
     renderChatMarkdown: value => Object.assign(new Element(), { textContent: value }),
     Date: { now: () => time }, setInterval: fn => { tick = fn; }, clearInterval: () => { tick = undefined; },
     requestAnimationFrame: fn => { frame = fn; return 1; },
-    window: { addEventListener: (_, listener) => { onMessage = listener; } }
+    window: { addEventListener: (type, listener) => { listeners.set(type, listener); } }
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../media/chat.js"), "utf8"), context);
   return {
     elements, posted, advance: ms => { time += ms; tick?.(); },
-    receive: data => { onMessage({ data }); const paint = frame; frame = undefined; paint?.(); }
+    receive: data => { listeners.get("message")({ data }); const paint = frame; frame = undefined; paint?.(); },
+    keydown: event => listeners.get("keydown")(event)
   };
 }
 
@@ -81,7 +88,7 @@ function activity(receive, part, append = false, sessionID = "s1") {
 
 test("streaming is rendered as text and reconciled with persisted messages", () => {
   const { elements, receive } = setup();
-  receive({ type: "selected", sessionID: "s1" });
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
   assert.equal(elements.welcome.hidden, false);
   activity(receive, { type: "text", ordinal: 0, text: "<script>" }, true);
   activity(receive, { type: "text", ordinal: 0, text: "bonjour" }, true);
@@ -92,18 +99,18 @@ test("streaming is rendered as text and reconciled with persisted messages", () 
   }] });
   assert.equal(elements.messages.children.length, 1);
   assert.equal(elements.messages.children[0].children[1].textContent, "<script>bonjour");
-  receive({ type: "selected", sessionID: "s2" });
+  receive({ type: "selected", sessionID: "s2", title: "Conversation 2" });
   assert.equal(elements.messages.children.length, 0);
   assert.equal(elements.welcome.hidden, false);
 });
 
 test("malformed updates and late streams from another conversation do not touch the transcript", () => {
   const { elements, receive } = setup();
-  receive({ type: "selected", sessionID: "s1" });
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
   receive({ type: "activity", sessionID: "s1", id: "m1", part: { type: "text", text: "no ordinal" } });
   assert.equal(elements.error.textContent, "Invalid chat update.");
   assert.equal(elements.messages.children.length, 0);
-  receive({ type: "selected", sessionID: "s2" });
+  receive({ type: "selected", sessionID: "s2", title: "Conversation 2" });
   activity(receive, { type: "text", ordinal: 0, text: "late" }, true, "s1");
   assert.equal(elements.messages.children.length, 0);
   assert.equal(elements.welcome.hidden, false);
@@ -111,7 +118,7 @@ test("malformed updates and late streams from another conversation do not touch 
 
 test("Stop targets only the active conversation and keeps its partial output", () => {
   const { elements, receive, posted, advance } = setup();
-  receive({ type: "selected", sessionID: "s1" });
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
   receive({ type: "execution", sessionID: "s2", stopping: false, canStop: true, execution: { state: "running" } });
   assert.equal(elements.stop.hidden, true);
   receive({ type: "execution", sessionID: "s1", stopping: false, canStop: true, execution: { state: "running", started: 3000 } });
@@ -137,7 +144,7 @@ test("Stop targets only the active conversation and keeps its partial output", (
 
 test("reasoning and tools share the transcript in order and stay plain text", () => {
   const { elements, receive } = setup("fr");
-  receive({ type: "selected", sessionID: "s1" });
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
   activity(receive, { type: "reasoning", ordinal: 0, text: "Résumé" }, true);
   assert.equal(elements.messages.children[0].children[1].open, true);
   activity(receive, { type: "reasoning", ordinal: 0, text: "Résumé", complete: true });
@@ -185,8 +192,8 @@ test("permission actions carry the requested decision without interpreting resou
 
 test("dynamic chat labels follow the editor language", () => {
   for (const [locale, expected] of [
-    ["en", ["New conversation", "No models available", "Permission requested: shell", "Allow once", "Reject", "You"]],
-    ["fr", ["Nouvelle conversation", "Aucun modèle disponible", "Autorisation demandée : shell", "Autoriser une fois", "Refuser", "Vous"]]
+    ["en", ["No conversations yet.", "No models available", "Permission requested: shell", "Allow once", "Reject", "You"]],
+    ["fr", ["Aucune conversation pour le moment.", "Aucun modèle disponible", "Autorisation demandée : shell", "Autoriser une fois", "Refuser", "Vous"]]
   ]) {
     const { elements, receive } = setup(locale);
     receive({ type: "sessions", sessions: [], truncated: false });
@@ -195,7 +202,7 @@ test("dynamic chat labels follow the editor language", () => {
     receive({ type: "messages", sessionID: "", messages: [{ id: "m1", role: "user", text: "Hello" }] });
     const section = elements.permissions.children[0];
     assert.deepEqual([
-      elements.sessions.children[0].textContent, elements.models.children[0].textContent,
+      elements["history-list"].children[0].textContent, elements.models.children[0].textContent,
       section.children[0].textContent, section.children[2].textContent,
       section.children[3].textContent, elements.messages.children[0].children[0].textContent
     ], expected);
@@ -222,7 +229,7 @@ test("model choices are shown and a failed change restores the previous model", 
     { key: second, id: "second", providerID: "provider", name: "Second" }
   ] });
   receive({ type: "modelSelection", key: first, label: "provider / first" });
-  receive({ type: "selected", sessionID: "session" });
+  receive({ type: "selected", sessionID: "session", title: "Conversation" });
   assert.equal(elements.models.value, first);
   assert.equal(elements.models.children[2].textContent, "provider / Second");
   elements.models.value = second;
@@ -235,6 +242,59 @@ test("model choices are shown and a failed change restores the previous model", 
   receive({ type: "modelChangeFailed" });
   assert.equal(elements.models.value, first);
   assert.equal(elements.submit.disabled, false);
+});
+
+test("composer modes share the header selection and wait for confirmation", () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "agents", agents: [
+    { name: "build", label: "Build", description: "Implement changes" },
+    { name: "plan", label: "Plan", description: "Plan the work" }
+  ] });
+  receive({ type: "agentSelection", name: "build", label: "Build" });
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
+  assert.equal(elements["agent-name"].textContent, "Build");
+  assert.equal(elements["mode-build"].getAttribute("aria-pressed"), "true");
+  elements["mode-plan"].click();
+  assert.equal(posted.at(-1).type, "agent");
+  assert.equal(posted.at(-1).sessionID, "s1");
+  assert.equal(posted.at(-1).agentName, "plan");
+  receive({ type: "agentSelection", name: "plan", label: "Plan" });
+  assert.equal(elements["mode-plan"].disabled, true);
+  receive({ type: "agentChanged" });
+  assert.equal(elements["agent-name"].textContent, "Plan");
+  assert.equal(elements["mode-plan"].getAttribute("aria-pressed"), "true");
+  assert.equal(elements["agent-list"].children[1].getAttribute("aria-selected"), "true");
+  assert.equal(elements["agent-picker"].getAttribute("aria-disabled"), "false");
+});
+
+test("history menu selects a conversation and rename updates the compact title", () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "First" }, { id: "s2", title: "Second" }], truncated: false });
+  elements["history-menu"].open = true;
+  elements["history-list"].children[1].listeners.click();
+  assert.equal(elements["history-menu"].open, false);
+  assert.equal(posted.at(-1).type, "select");
+  assert.equal(posted.at(-1).sessionID, "s2");
+  receive({ type: "selected", sessionID: "s2", title: "Second" });
+  elements.rename.listeners.click();
+  assert.equal(posted.at(-1).type, "rename");
+  assert.equal(posted.at(-1).sessionID, "s2");
+  receive({ type: "renamed", sessionID: "s2", title: "Updated" });
+  receive({ type: "renameFinished" });
+  assert.equal(elements["conversation-title"].textContent, "Updated");
+  assert.equal(elements["history-list"].children[1].textContent, "Updated");
+});
+
+test("Escape stops the active response", () => {
+  const { elements, posted, receive, keydown } = setup();
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
+  receive({ type: "execution", sessionID: "s1", stopping: false, canStop: true, execution: { state: "running" } });
+  let prevented = false;
+  keydown({ key: "Escape", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(posted.at(-1).type, "stop");
+  assert.equal(posted.at(-1).sessionID, "s1");
+  assert.equal(elements.stop.disabled, true);
 });
 
 test("the history limit notice does not replace connection status and clears after refresh", () => {
@@ -251,13 +311,13 @@ test("delete keeps the conversation on cancellation and clears it only after suc
   const { elements, posted, receive } = setup();
   assert.equal(elements.delete.disabled, true);
   receive({ type: "sessions", sessions: [{ id: "s1", title: "Test" }, { id: "s2", title: "Autre" }], truncated: false });
-  receive({ type: "selected", sessionID: "s1" });
+  receive({ type: "selected", sessionID: "s1", title: "Test" });
   receive({ type: "messages", sessionID: "s1", messages: [{ id: "m1", role: "user", text: "Bonjour" }] });
   assert.equal(elements.delete.disabled, false);
   elements.delete.listeners.click();
   assert.equal(posted.at(-1).type, "delete");
   assert.equal(posted.at(-1).sessionID, "s1");
-  assert.equal(elements.sessions.disabled, true);
+  assert.equal(elements.rename.disabled, true);
   receive({ type: "deleteFinished" });
   assert.equal(elements.messages.children.length, 1);
   assert.equal(elements.delete.disabled, false);
@@ -267,5 +327,6 @@ test("delete keeps the conversation on cancellation and clears it only after suc
   assert.equal(elements.messages.children.length, 0);
   assert.equal(elements.welcome.hidden, false);
   assert.equal(elements.delete.disabled, true);
-  assert.deepEqual(elements.sessions.children.map(option => option.value), ["", "s2"]);
+  assert.deepEqual(elements["history-list"].children.filter(option => option.getAttribute("role") === "menuitem")
+    .map(option => option.textContent), ["Autre"]);
 });

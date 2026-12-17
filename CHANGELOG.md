@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Add a compact conversation header with a history picker and a conversation actions menu.
+- Choose any available primary agent in the header, or switch between Build and Plan from the composer.
+- Keep at most one header menu open at a time.
+- Move model selection into the composer, add conversation renaming, and support Escape to stop a response.
+
 ## 0.4.0
 
 - Render completed answers as safe Markdown, with syntax highlighting for supported code blocks.
