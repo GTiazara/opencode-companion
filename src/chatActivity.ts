@@ -1,13 +1,7 @@
 import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client";
+import type { ChatMessage, Part, ToolPart } from "../media/chatProtocol.js";
 
 type Event = ReturnType<OpenCodeClient["event"]["subscribe"]> extends AsyncIterable<infer T> ? T : never;
-type Tool = {
-  type: "tool"; id: string; name?: string; state?: "preparing" | "running" | "succeeded" | "failed";
-  input?: string; output?: string; error?: string;
-};
-export type Part = { type: "text" | "reasoning"; ordinal: number; text: string; complete?: boolean } | Tool;
-export type ChatMessage = { id: string; role: "user"; text: string } |
-  { id: string; role: "assistant"; parts: Part[]; duration?: number };
 
 function safeDetail(value: string): string {
   return value
@@ -20,7 +14,7 @@ function toolOutput(content?: ReadonlyArray<{ type: string; text?: string; name?
   return content?.map(part => part.type === "text" ? part.text : part.name).filter(Boolean).join("\n");
 }
 
-function toolPart(part: Tool): Tool {
+function toolPart(part: ToolPart): ToolPart {
   for (const key of ["input", "output", "error"] as const) {
     if (part[key] !== undefined) part[key] = safeDetail(part[key]).slice(0, 4001);
   }

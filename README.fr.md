@@ -40,6 +40,13 @@ conserve la réponse partielle. L'état d'exécution est distinct de la connexio
 Dépliez les étapes d'outils pour voir leur activité, ou le bloc de raisonnement
 si le modèle en fournit un. L'arrêt n'annule pas les modifications de fichiers.
 
+Les réponses terminées s'affichent en Markdown, avec coloration des blocs
+de code pris en charge. **Copier le message** copie le texte d'origine ;
+**Copier le code** copie uniquement le bloc. Remontez dans l'historique pour
+lire sans être ramené en bas, puis utilisez **Aller en bas** pour reprendre
+le suivi. **Réessayer la dernière demande** renvoie le dernier texte dans la
+même conversation, sans remplacer la réponse précédente ni effacer le brouillon.
+
 Les conversations et les modèles sont actualisés à la réouverture du panneau.
 Le bouton d'actualisation permet aussi de les rafraîchir manuellement.
 
@@ -75,6 +82,13 @@ d'autorisation.
   peut nécessiter une authentification auprès de son fournisseur.
 
 ## Développement et paquet local
+
+L'activation et le cycle de vie du panneau restent dans [`src/extension.ts`](src/extension.ts).
+Le [contrôleur](src/chatController.ts) orchestre les commandes et l'état d'exécution ;
+l'[adaptateur OpenCode](src/openCodeGateway.ts) possède les appels SDK et la reconnexion.
+Le [template](src/chatWebview.ts) se charge des ressources et de la CSP.
+Les [messages](media/chatProtocol.js) sont validés à la réception des deux côtés.
+La [fusion de la transcription](media/transcriptState.js) ne dépend pas du DOM.
 
 Avec Node.js 22 ou supérieur :
 

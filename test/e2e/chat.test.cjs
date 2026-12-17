@@ -15,6 +15,13 @@ const permission = { id: "req_fixture", action: "read", resources: ["fixture.txt
 const replyPath = `${sessionPath}/permission/${permission.id}/reply`;
 const partialAnswer = "Partial answer";
 const savedAnswer = `${partialAnswer} continued while disconnected`;
+const codeSample = "const enabled: boolean = true;\n";
+const formattedAnswer = [
+  savedAnswer, "**Formatted** [documentation](https://example.com) [blocked](command:fixture)",
+  "<img src=\"https://example.com/image.png\"> ![remote image](https://example.com/image.png)",
+  `\`\`\`typescript\n${codeSample}\`\`\``,
+  ...Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`)
+].join("\n\n");
 const started = Date.now();
 const tool = {
   type: "tool", id: "read_fixture", name: "read",
@@ -61,13 +68,14 @@ function openCodeFixture() {
         return json({ data: session });
       }
       case `POST ${sessionPath}/prompt`:
-        messages.push({ id: "msg_user", type: "user", text: payload.text });
+        messages.push({ id: `msg_user_${messages.length}`, type: "user", text: payload.text });
         running = true;
         for (const stream of streams) writeEvent(stream, "session.execution.started", { sessionID });
         return json({ data: {} });
       case `POST ${sessionPath}/interrupt`:
         running = false;
         messages.at(-1).time.completed = Date.now();
+        messages.at(-1).content.at(-1).text = formattedAnswer;
         for (const stream of streams) writeEvent(stream, "session.execution.interrupted", { sessionID, reason: "user" });
         return json({ interrupted: true });
       case `GET ${sessionPath}/message`: return json({ data: messages, cursor: {} });
@@ -98,7 +106,7 @@ function openCodeFixture() {
   };
 }
 
-test("VS Code streams activity, handles permissions, restores a running turn and stops it", { timeout: 90000 }, async t => {
+test("the chat restores and stops a turn, renders Markdown safely, then copies and retries", { timeout: 90000 }, async t => {
   const fixture = openCodeFixture();
   const root = await mkdtemp(join(tmpdir(), "opencode-companion-e2e-"));
   const workspace = join(root, "workspace");
@@ -221,8 +229,24 @@ test("VS Code streams activity, handles permissions, restores a running turn and
     await stop.click();
     await chat.locator("#execution-status").getByText("Interrupted", { exact: true }).waitFor();
     await chat.getByRole("button", { name: "Send", exact: true }).waitFor();
-    await transcript.getByText(savedAnswer, { exact: true }).waitFor();
+    await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
     assert.equal(fixture.count(`POST ${sessionPath}/interrupt`), 1);
+    const markdown = transcript.locator(".markdown");
+    await markdown.locator("strong").getByText("Formatted", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await markdown.getByRole("link").count(), 1);
+    assert.equal(await markdown.getByRole("link").getAttribute("href"), "https://example.com/");
+    assert.match(await markdown.textContent(), /<img src=/);
+    assert.equal(await markdown.locator("img").count(), 0);
+    const code = markdown.locator("pre code");
+    assert.equal(await code.locator(".token.keyword").first().textContent(), "const");
+    assert.equal(await code.textContent(), codeSample);
+    const assertClipboard = async (button, expected) => {
+      await button.click();
+      await chat.locator("#copy-status").getByText("Copied to clipboard", { exact: true }).waitFor({ state: "attached" });
+      assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), expected);
+    };
+    await assertClipboard(markdown.getByRole("button", { name: "Copy code" }), codeSample);
+    await assertClipboard(transcript.locator(".message-assistant").getByRole("button", { name: "Copy message" }), formattedAnswer);
 
     await input.fill("Keep this draft");
     const listsBeforeHide = fixture.count("GET /api/session");
@@ -237,13 +261,27 @@ test("VS Code streams activity, handles permissions, restores a running turn and
     assert.equal(await chatSessions.inputValue(), sessionID);
     assert.equal(await chatModels.inputValue(), JSON.stringify([model.providerID, model.id]));
     assert.equal(await input.inputValue(), "Keep this draft");
-    await transcript.getByText(savedAnswer, { exact: true }).waitFor();
+    await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 1);
 
     fixture.models[0].name = "Manually refreshed model";
     await chat.locator("#refresh").click();
     await chatModels.getByText("fixture / Manually refreshed model", { exact: true }).waitFor({ state: "attached" });
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 2);
+
+    await chat.getByRole("button", { name: "Retry last request" }).click();
+    await stop.waitFor();
+    assert.equal(await input.inputValue(), "Keep this draft");
+    assert.deepEqual(fixture.requests.filter(({ route }) => route === `POST ${sessionPath}/prompt`).map(({ payload }) => payload.text),
+      ["Hello from the test window", "Hello from the test window"]);
+    await transcript.evaluate(node => { node.scrollTop = 0; });
+    const jump = chat.getByRole("button", { name: "Jump to latest" });
+    await jump.waitFor();
+    fixture.emit("session.text.delta", { sessionID, assistantMessageID: "msg_retry", ordinal: 0, delta: "New response" });
+    await transcript.getByText("New response", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await transcript.evaluate(node => node.scrollTop), 0);
+    await jump.click();
+    assert.ok(await transcript.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop <= 24));
   } catch (error) {
     t.diagnostic(`OpenCode fixture requests: ${JSON.stringify(fixture.requests)}`);
     throw error;

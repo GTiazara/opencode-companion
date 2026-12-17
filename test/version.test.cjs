@@ -1,14 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const Module = require("node:module");
-
-const load = Module._load;
-Module._load = function (id, ...args) {
-  return id === "vscode" ? {} : load.call(this, id, ...args);
-};
-let supportsOpenCodeVersion;
-try { ({ supportsOpenCodeVersion } = require("../dist/extension.js")); }
-finally { Module._load = load; }
+const { supportsOpenCodeVersion } = require("../dist/openCodeGateway.js");
 
 test("accepts stable OpenCode versions from 2.0.0 onwards", () => {
   for (const version of ["2.0.0", "2.0.0+build.1", "2.2.99", "2.3.1", "2.3.2", "2.3.3", "2.4.0", "2.10.0", "3.0.0", "2.3.2+build.1"]) {

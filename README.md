@@ -40,6 +40,12 @@ partial response. The execution status is separate from the connection status.
 Expand tool steps to inspect their activity, or expand the reasoning block
 when the model provides one. Stopping does not undo file changes.
 
+Completed answers render Markdown and highlight supported code blocks. Use
+**Copy message** to copy the original text or **Copy code** for just a block.
+Scroll up to read without being pulled back down; **Jump to latest** resumes
+following. **Retry last request** sends the last text prompt again in the
+same conversation without replacing the previous answer or clearing your draft.
+
 Deletion is permanent in OpenCode: it also deletes child conversations and
 interrupts any ongoing execution. It does not undo file changes already made.
 
@@ -66,6 +72,13 @@ approving it.
   authentication.
 
 ## Development and local package
+
+[`src/extension.ts`](src/extension.ts) owns the panel lifecycle. The
+[controller](src/chatController.ts) coordinates commands and execution state,
+the [OpenCode gateway](src/openCodeGateway.ts) handles SDK calls and reconnection,
+and the [template](src/chatWebview.ts) owns webview assets and CSP. Both sides
+validate incoming [protocol messages](media/chatProtocol.js). The
+[transcript merge](media/transcriptState.js) runs independently of the DOM.
 
 With Node.js 22 or newer:
 

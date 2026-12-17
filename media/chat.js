@@ -11,6 +11,9 @@
   const input = document.getElementById("input");
   const submit = document.getElementById("submit");
   const stop = document.getElementById("stop");
+  const retry = document.getElementById("retry");
+  const jump = document.getElementById("jump");
+  const copyStatus = document.getElementById("copy-status");
   const executionLine = document.getElementById("execution");
   const executionStatus = document.getElementById("execution-status");
   const executionTime = document.getElementById("execution-time");
@@ -19,7 +22,9 @@
   const newButton = document.getElementById("new");
   const refreshButton = document.getElementById("refresh");
   const deleteButton = document.getElementById("delete");
-  const transcript = new Map();
+  const { mergeSnapshot, applyActivity } = globalThis.transcriptState;
+  const views = new Map();
+  let transcript = new Map();
   const dirty = new Set();
   const seconds = new Intl.NumberFormat(document.documentElement.lang, { style: "unit", unit: "second" });
   let frame;
@@ -36,6 +41,23 @@
   let sending = false;
   let changingModel = false;
   let deleting = false;
+  let retryID;
+  let followLatest = true;
+
+  function updateScroll(top) {
+    jump.hidden = followLatest || messages.hidden;
+    messages.scrollTop = followLatest ? messages.scrollHeight : top;
+  }
+
+  messages.addEventListener("scroll", () => {
+    followLatest = messages.scrollHeight - messages.clientHeight - messages.scrollTop <= 24;
+    jump.hidden = followLatest || messages.hidden;
+  });
+  jump.addEventListener("click", () => {
+    followLatest = true;
+    updateScroll(0);
+    messages.focus();
+  });
 
   function running() {
     return execution?.state === "running" || execution?.state === "retrying";
@@ -66,6 +88,8 @@
     submit.disabled = busy || running() || stopping;
     stop.hidden = !running();
     stop.disabled = stopping || !canStop || deleting;
+    retry.hidden = !retryID || running();
+    retry.disabled = submit.disabled;
     sessions.disabled = busy;
     newButton.disabled = busy;
     refreshButton.disabled = busy;
@@ -97,6 +121,7 @@
     welcome.hidden = !empty;
   }
 
+  /** @param {import("./chatProtocol.js").Incoming} message */
   function send(message) {
     error.textContent = "";
     vscode.postMessage(message);
@@ -117,8 +142,25 @@
     return node;
   }
 
-  function partKey(part) {
-    return part.type === "tool" ? `tool:${part.id}` : `${part.type}:${part.ordinal}`;
+  function copyButton(content, code = false) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "transcript-button";
+    button.textContent = code ? text.copyCode : text.copyMessage;
+    button.addEventListener("click", () => {
+      copyStatus.textContent = "";
+      send({ type: "copy", text: content });
+    });
+    return button;
+  }
+
+  function renderText(part, cache, key) {
+    if (!part.complete) return pre(part.text);
+    const previous = cache.get(key);
+    if (previous?.text === part.text) return previous.node;
+    const node = globalThis.renderChatMarkdown(part.text, copyButton, url => send({ type: "openLink", url }));
+    cache.set(key, { text: part.text, node });
+    return node;
   }
 
   function detailValue(container, label, value) {
@@ -129,26 +171,30 @@
   }
 
   function renderItem(item) {
-    if (!item.article) {
-      item.article = bubble(item.role);
-      item.label = item.article.children[0];
+    let view = views.get(item.id);
+    if (!view) {
+      const article = bubble(item.role);
+      view = { article, label: article.children[0], markdown: new Map(), details: new Map() };
+      views.set(item.id, view);
     }
     if (item.role === "user") {
-      item.article.replaceChildren(item.label, pre(item.text));
-      return item.article;
+      view.article.replaceChildren(view.label, pre(item.text), copyButton(item.text));
+      return view.article;
     }
     const nodes = [];
+    const answer = [];
     for (const [key, part] of item.parts) {
       if (part.type !== "tool" && !part.text) continue;
       if (part.type === "text") {
-        nodes.push(pre(part.text));
+        answer.push(part.text);
+        nodes.push(renderText(part, view.markdown, key));
         continue;
       }
-      const previous = item.details.get(key);
+      const previous = view.details.get(key);
       const details = previous?.node ?? document.createElement("details");
       details.className = "activity";
       if (part.type === "reasoning" && (!previous || previous.complete !== part.complete)) details.open = !part.complete;
-      item.details.set(key, { node: details, complete: part.complete });
+      view.details.set(key, { node: details, complete: part.complete });
       const summary = document.createElement("summary");
       summary.textContent = part.type === "reasoning" ? text.reasoning
         : [part.name || text.tool, text[part.state]].filter(Boolean).join(" — ");
@@ -167,89 +213,69 @@
       time.textContent = duration(item.duration);
       nodes.push(time);
     }
-    item.article.replaceChildren(item.label, ...nodes);
-    return item.article;
+    if (answer.length) nodes.push(copyButton(answer.join("\n")));
+    view.article.replaceChildren(view.label, ...nodes);
+    return view.article;
   }
 
   function updateTranscript(items) {
-    const previous = new Map(transcript);
-    const saved = new Set(items.map(item => item.id));
-    const partials = new Map();
-    let anchor;
-    for (const [id, item] of previous) {
-      if (saved.has(id)) anchor = id;
-      else if (item.role === "assistant") {
-        const group = partials.get(anchor) ?? [];
-        group.push([id, item]);
-        partials.set(anchor, group);
-      }
-    }
-    transcript.clear();
-    for (const [id, item] of partials.get(undefined) ?? []) transcript.set(id, item);
-    for (const item of items) {
-      if (item.role === "user") {
-        transcript.set(item.id, item);
-      } else {
-        const live = previous.get(item.id);
-        const parts = new Map(item.parts.map(part => {
-          const key = partKey(part);
-          const current = live?.parts.get(key);
-          if (part.type === "tool") {
-            const terminal = part.state === "succeeded" || part.state === "failed";
-            return [key, terminal ? part : { ...part, ...current }];
-          }
-          return [key, !part.complete && current?.text?.startsWith(part.text) ? current : part];
-        }));
-        for (const [key, part] of live?.parts ?? []) {
-          if (!parts.has(key)) parts.set(key, part);
-        }
-        transcript.set(item.id, { ...live, ...item, parts, details: live?.details ?? new Map() });
-      }
-      for (const [id, partial] of partials.get(item.id) ?? []) transcript.set(id, partial);
+    const top = messages.scrollTop;
+    transcript = mergeSnapshot(transcript, items);
+    for (const id of views.keys()) {
+      if (!transcript.has(id)) views.delete(id);
     }
     dirty.clear();
     messages.replaceChildren(...Array.from(transcript.values(), renderItem));
     updateEmptyState();
+    updateScroll(top);
   }
 
   function updateActivity(message) {
-    let item = transcript.get(message.id);
-    if (!item) {
-      item = { role: "assistant", parts: new Map(), details: new Map() };
-      transcript.set(message.id, item);
-    }
-    const part = message.part;
-    const key = partKey(part);
-    const previous = item.parts.get(key);
-    if (message.append && previous?.complete) return;
-    item.parts.set(key, part.type === "tool" ? { ...previous, ...part } :
-      message.append ? { ...part, text: (previous?.text ?? "") + part.text } : part);
-    dirty.add(item);
+    const previous = transcript.get(message.id);
+    const item = applyActivity(previous, message);
+    if (item === previous) return;
+    transcript.set(message.id, item);
+    dirty.add(message.id);
     if (frame !== undefined) return;
     frame = requestAnimationFrame(() => {
       frame = undefined;
-      for (const entry of dirty) {
-        const attached = entry.article?.parentNode === messages;
-        const article = renderItem(entry);
+      const top = messages.scrollTop;
+      for (const id of dirty) {
+        const attached = views.get(id)?.article.parentNode === messages;
+        const article = renderItem(transcript.get(id));
         if (!attached) messages.append(article);
       }
       dirty.clear();
       updateEmptyState();
-      messages.scrollTop = messages.scrollHeight;
+      updateScroll(top);
     });
   }
 
   function clearConversation() {
     transcript.clear();
+    views.clear();
     dirty.clear();
     messages.replaceChildren();
     permissions.replaceChildren();
     execution = undefined;
     stopping = false;
     canStop = false;
+    followLatest = true;
+    retryID = undefined;
+    copyStatus.textContent = "";
     showExecution();
     updateEmptyState();
+    updateScroll(0);
   }
+
+  retry.addEventListener("click", () => {
+    if (!retryID || retry.disabled) return;
+    sending = true;
+    followLatest = true;
+    updateScroll(0);
+    syncControls();
+    send({ type: "retry", sessionID: selected, messageID: retryID });
+  });
 
   stop.addEventListener("click", () => {
     if (stop.disabled || !running()) return;
@@ -282,6 +308,8 @@
     event.preventDefault();
     if (input.value.trim() && !submit.disabled) {
       sending = true;
+      followLatest = true;
+      updateScroll(0);
       syncControls();
       send({ type: "send", text: input.value });
     }
@@ -295,6 +323,10 @@
 
   window.addEventListener("message", event => {
     const message = event.data;
+    if (!globalThis.chatProtocol.isOutgoing(message)) {
+      error.textContent = text.invalidUpdate;
+      return;
+    }
     if (message.type === "sessions") {
       sessionList = message.sessions;
       renderSessions();
@@ -328,7 +360,9 @@
       deleting = false;
       syncControls();
     } else if (message.type === "messages" && message.sessionID === selected) {
+      retryID = message.retryID;
       updateTranscript(message.messages);
+      syncControls();
     } else if (message.type === "activity" && message.sessionID === selected) {
       updateActivity(message);
     } else if (message.type === "execution" && message.sessionID === selected) {
@@ -355,13 +389,18 @@
       }
     } else if (message.type === "sent") {
       sending = false;
+      if (selected === message.sessionID) {
+        retryID = undefined;
+        if (!message.retry && input.value.trim() === message.text) input.value = "";
+      }
       syncControls();
-      if (selected === message.sessionID && input.value.trim() === message.text) input.value = "";
     } else if (message.type === "sendFailed") {
       sending = false;
       syncControls();
     } else if (message.type === "status") {
       status.textContent = message.message;
+    } else if (message.type === "copied") {
+      copyStatus.textContent = text.copied;
     } else if (message.type === "error") {
       error.textContent = message.message;
     }
