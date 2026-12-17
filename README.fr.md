@@ -96,14 +96,15 @@ le suivi. **Réessayer la dernière demande** renvoie le dernier texte dans la
 même conversation, sans remplacer la réponse précédente ni effacer le brouillon.
 
 Le bouton **Ajouter du contexte** permet de joindre le fichier actif ou la
-sélection de l’éditeur, ou de choisir des fichiers. Vous pouvez aussi glisser
-des fichiers depuis le gestionnaire de fichiers de votre système sur le chat.
-Le champ de saisie s’éclaire et affiche **Relâchez pour joindre** quand le
-chat détecte le fichier. Vous pouvez aussi saisir `@` suivi d’un nom pour
-choisir un fichier de l’espace de travail.
+sélection de l’éditeur, ou de choisir des fichiers. Maintenez **Maj** en
+glissant des fichiers depuis le gestionnaire de fichiers de votre système ou
+l’Explorateur sur le chat : le champ de saisie s’éclaire et affiche **Relâchez
+pour joindre**. Vous pouvez aussi saisir `@` suivi d’un nom pour choisir un
+fichier de l’espace de travail.
 Dans l’Explorateur de VS Code ou de VSCodium, dépliez **Contexte OpenCode**
-et déposez les fichiers sur la ligne de cette vue. Le chat s’ouvre et affiche une puce
-`@nom-du-fichier` pour chaque fichier joint, sans modifier votre brouillon.
+et déposez les fichiers sur la ligne de cette vue sans maintenir Maj. Le chat
+s’ouvre et affiche une puce `@nom-du-fichier` pour chaque fichier joint, sans
+modifier votre brouillon.
 Chaque fichier joint apparaît sous forme de puce retirable avant l’envoi.
 La limite est de huit éléments, avec un maximum de 1 Mo par fichier déposé.
 

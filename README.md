@@ -94,12 +94,13 @@ following. **Retry last request** sends the last text prompt again in the
 same conversation without replacing the previous answer or clearing your draft.
 
 Use **Add context** to attach the active file or editor selection, or choose
-files from disk. When you drag files from your system's file manager onto
-the chat, the input highlights and shows **Release to attach**. You can
-also type `@` followed by a name to select a workspace file.
+files from disk. Hold **Shift** while dragging files from your system's file
+manager or the Explorer onto the chat: the input highlights and shows **Release
+to attach**. You can also type `@` followed by a name to select a workspace
+file.
 In the VS Code or VSCodium Explorer, expand **OpenCode Context** and drop
-workspace files on its row. The chat opens with removable `@file` chips and leaves
-your draft unchanged.
+workspace files on its row without holding Shift. The chat opens with removable
+`@file` chips and leaves your draft unchanged.
 Each attachment appears as a removable chip before sending. The limit is
 eight items and 1 MB per dropped file.
 

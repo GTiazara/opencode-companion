@@ -5,6 +5,7 @@ const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
+const { fileURLToPath } = require("node:url");
 const { _electron } = require("playwright-core");
 
 const serviceInfo = { version: "2.3.2", pid: process.pid };
@@ -258,6 +259,18 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await contextMenu.waitFor({ state: "hidden" });
     await fileSuggestion.click();
     await chat.locator(".attachment-chip").getByText("src/fixture.ts", { exact: true }).waitFor();
+    assert.deepEqual(await input.evaluate(node => {
+      let forwarded = false;
+      const listener = () => { forwarded = true; };
+      window.addEventListener("dragover", listener, true);
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["test"], "test.txt"));
+      const event = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer });
+      node.dispatchEvent(event);
+      window.removeEventListener("dragover", listener, true);
+      node.dispatchEvent(new DragEvent("dragend", { bubbles: true }));
+      return { prevented: event.defaultPrevented, forwarded };
+    }), { prevented: true, forwarded: false });
     const cdp = await window.context().newCDPSession(window);
     try {
       const { x, y, width, height } = await input.boundingBox();
@@ -288,22 +301,28 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     assert.equal(await alert.textContent(), "");
     const promptRequest = fixture.requests.find(({ route }) => route === `POST ${sessionPath}/prompt`);
     assert.equal(promptRequest.payload.text, "Review @src/fixture.ts");
-    const explorerUri = `file://${join(workspace, "explorer-context.txt")}`;
+    const explorerUri = promptRequest.payload.files[0].uri;
+    const comparablePath = value => process.platform === "win32" ? value.toLowerCase() : value;
+    assert.equal(comparablePath(fileURLToPath(explorerUri)), comparablePath(join(workspace, "explorer-context.txt")));
     assert.deepEqual(promptRequest.payload.files[0], {
       uri: explorerUri, source: { type: "uri", uri: explorerUri }, name: "explorer-context.txt"
     });
+    const fixtureUri = promptRequest.payload.files[1].uri;
+    assert.equal(comparablePath(fileURLToPath(fixtureUri)), comparablePath(join(workspace, "src", "fixture.ts")));
     assert.deepEqual(promptRequest.payload.files[1], {
-      uri: `file://${join(workspace, "src", "fixture.ts")}`,
-      source: { type: "uri", uri: `file://${join(workspace, "src", "fixture.ts")}` },
+      uri: fixtureUri,
+      source: { type: "uri", uri: fixtureUri },
       name: "src/fixture.ts",
       mention: { start: 7, end: 22, text: "@src/fixture.ts" }
     });
     assert.equal(promptRequest.payload.files[2].name, "notes.txt");
     assert.equal(promptRequest.payload.files[2].source.type, "inline");
     assert.equal(promptRequest.payload.files[2].uri, `data:text/plain;base64,${Buffer.from("dropped context").toString("base64")}`);
-    assert.deepEqual(fixture.requests.filter(({ route }) => route === "POST /api/session"), [
-      { route: "POST /api/session", payload: { location: { directory: workspace }, model, agent: "plan" } }
-    ]);
+    const creationRequests = fixture.requests.filter(({ route }) => route === "POST /api/session");
+    assert.equal(creationRequests.length, 1);
+    const directory = creationRequests[0].payload.location.directory;
+    assert.equal(comparablePath(directory), comparablePath(workspace));
+    assert.deepEqual(creationRequests[0].payload, { location: { directory }, model, agent: "plan" });
 
     fixture.permissions.push(permission);
     fixture.emit("permission.asked", { sessionID });
@@ -340,7 +359,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
       reference.remove();
       return matches;
     }), "tool summaries use the active editor theme");
-    fixture.emit("session.text.delta", { ...message, ordinal: 2, delta: partialAnswer });
+    fixture.emit("session.text.delta", { ...message, ordinal: 0, delta: partialAnswer });
     await transcript.getByText(partialAnswer, { exact: true }).waitFor();
     fixture.disconnect();
     await status.getByText("Disconnected - retrying in 3 seconds", { exact: true }).waitFor();
@@ -351,6 +370,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     });
     await status.getByText("Connected", { exact: true }).waitFor();
     await transcript.getByText(savedAnswer, { exact: true }).waitFor();
+    assert.equal(await transcript.getByText(savedAnswer, { exact: true }).count(), 1);
     await transcript.getByText("read — Succeeded", { exact: true }).waitFor();
     await chat.locator("#execution-time").getByText(/^Duration:/).waitFor();
     assert.equal(await transcript.locator("article").count(), 2);

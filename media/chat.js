@@ -321,11 +321,12 @@
   }
 
   function encodeFile(file) {
-    if (file.size > 1000000) {
+    if (!file.size || file.size > 1000000) {
       error.textContent = text.droppedFileTooLarge;
       return;
     }
     const sessionID = selected;
+    const mimeType = (file.type || "").split(";")[0].trim() || "application/octet-stream";
     pendingAttachments++;
     syncControls();
     void file.arrayBuffer().then(buffer => {
@@ -339,7 +340,7 @@
         type: "attachDroppedFile",
         sessionID,
         name: file.name,
-        mimeType: file.type || "application/octet-stream",
+        mimeType,
         data
       });
     }).catch(() => {
@@ -599,30 +600,108 @@
     form.classList.remove("drop-target");
   }
 
+  function hasTransferType(transfer, type) {
+    return Array.from(transfer?.types ?? []).includes(type);
+  }
+
+  function isFileDrag(transfer) {
+    if (!transfer) return false;
+    return hasTransferType(transfer, "Files") ||
+      hasTransferType(transfer, "resourceurls") ||
+      hasTransferType(transfer, "codefiles") ||
+      hasTransferType(transfer, "text/uri-list") ||
+      hasTransferType(transfer, "application/vnd.code.tree.explorer") ||
+      Array.from(transfer.items ?? []).some(item => item.kind === "file");
+  }
+
+  function droppedFiles(transfer) {
+    if (transfer?.files?.length) return Array.from(transfer.files);
+    return Array.from(transfer?.items ?? [])
+      .filter(item => item.kind === "file")
+      .map(item => item.getAsFile?.())
+      .filter(Boolean);
+  }
+
+  function droppedUris(transfer) {
+    const uris = [];
+    const seen = new Set();
+    const add = value => {
+      if (typeof value !== "string") return;
+      const trimmed = value.trim();
+      if (!trimmed || !/^file:/i.test(trimmed) || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      uris.push(trimmed);
+    };
+    try {
+      const resources = transfer.getData?.("resourceurls");
+      if (resources) {
+        const parsed = JSON.parse(resources);
+        if (Array.isArray(parsed)) parsed.forEach(add);
+      }
+    } catch {}
+    try {
+      const uriList = transfer.getData?.("text/uri-list");
+      if (uriList) {
+        for (const line of uriList.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed && !trimmed.startsWith("#")) add(trimmed);
+        }
+      }
+    } catch {}
+    return uris;
+  }
+
+  function selectDropEffect(transfer) {
+    const allowed = transfer.effectAllowed;
+    if (!allowed || allowed === "all" || allowed === "uninitialized" || /copy/i.test(allowed)) {
+      transfer.dropEffect = "copy";
+    } else if (/move/i.test(allowed)) {
+      transfer.dropEffect = "move";
+    } else if (/link/i.test(allowed)) {
+      transfer.dropEffect = "link";
+    }
+  }
+
   function acceptFileDrag(event) {
     const transfer = event.dataTransfer;
-    if (!transfer || (!transfer.types.includes("Files") && !Array.from(transfer.items).some(item => item.kind === "file"))) {
+    if (!isFileDrag(transfer)) {
       clearFileDrag();
       return;
     }
     event.preventDefault();
-    // Let the chat handle the drag before the webview host redirects it to the workbench.
-    event.stopPropagation();
-    transfer.dropEffect = "copy";
+    // VS Code also listens on window and may redirect the drag to the workbench.
+    event.stopImmediatePropagation();
+    selectDropEffect(transfer);
     form.classList.add("drop-target");
   }
   window.addEventListener("dragenter", acceptFileDrag, true);
   window.addEventListener("dragover", acceptFileDrag, true);
   window.addEventListener("dragleave", event => {
     if (!event.relatedTarget || !document.body.contains(event.relatedTarget)) clearFileDrag();
-  });
-  window.addEventListener("dragend", clearFileDrag);
+  }, true);
+  window.addEventListener("dragend", clearFileDrag, true);
   window.addEventListener("drop", event => {
     clearFileDrag();
-    if (!event.dataTransfer?.files?.length) return;
-    event.preventDefault();
-    for (const file of event.dataTransfer.files) encodeFile(file);
-  });
+    const transfer = event.dataTransfer;
+    if (!transfer) return;
+    const files = droppedFiles(transfer);
+    if (files.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      for (const file of files) encodeFile(file);
+      return;
+    }
+    const uris = droppedUris(transfer);
+    if (uris.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      for (const uri of uris) requestAttachment({ type: "attachDroppedUris", sessionID: selected, uris: [uri] });
+    } else if (isFileDrag(transfer)) {
+      event.preventDefault();
+      event.stopPropagation();
+      error.textContent = text.droppedFileReadFailed;
+    }
+  }, true);
   models.addEventListener("change", () => {
     if (!models.value || models.value === selectedModel) {
       models.value = selectedModel;

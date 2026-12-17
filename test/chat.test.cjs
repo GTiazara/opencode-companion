@@ -15,7 +15,12 @@ class Element {
     this.hidden = false;
     this.selectionStart = 0;
     this.selectionEnd = 0;
-    this.classList = { add() {}, remove() {}, contains: () => false };
+    const classes = new Set();
+    this.classList = {
+      add: name => classes.add(name),
+      remove: name => classes.delete(name),
+      contains: name => classes.has(name)
+    };
   }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name] ?? null; }
@@ -52,6 +57,7 @@ function setup(locale = "en") {
   elements["attachment-status"].hidden = true;
   const posted = [];
   const listeners = new Map();
+  const captures = new Map();
   const document = {
     documentElement: { lang: locale },
     getElementById: id => elements[id],
@@ -73,6 +79,8 @@ function setup(locale = "en") {
     running: "Running", retrying: "Retrying", finished: "Completed", interrupted: "Interrupted",
     reasoning: "Reasoning provided by the model", preparing: "Preparing", succeeded: "Succeeded", failed: "Failed",
     toolInput: "Input", toolOutput: "Output", truncated: "Truncated", duration: "Duration: {0}",
+    droppedFileTooLarge: "Dropped files must be non-empty and no larger than 1 MB.",
+    droppedFileReadFailed: "Could not read the dropped file.",
     invalidUpdate: "Invalid chat update."
   }).map(([key, value]) => [key, translate(value)]));
   let time = 15000;
@@ -87,14 +95,15 @@ function setup(locale = "en") {
     renderChatMarkdown: value => Object.assign(new Element(), { textContent: value }),
     Date: { now: () => time }, setInterval: fn => { tick = fn; }, clearInterval: () => { tick = undefined; },
     requestAnimationFrame: fn => { frame = fn; return 1; },
-    window: { addEventListener: (type, listener) => { listeners.set(type, listener); } },
+    window: { addEventListener: (type, listener, capture = false) => { listeners.set(type, listener); captures.set(type, Boolean(capture)); } },
     setTimeout, clearTimeout, btoa
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../media/chat.js"), "utf8"), context);
   return {
-    elements, posted, advance: ms => { time += ms; tick?.(); },
+    elements, posted, captures, advance: ms => { time += ms; tick?.(); },
     receive: data => { listeners.get("message")({ data }); const paint = frame; frame = undefined; paint?.(); },
-    keydown: event => listeners.get("keydown")(event)
+    keydown: event => listeners.get("keydown")(event),
+    dispatchWindow: (type, event) => listeners.get(type)(event)
   };
 }
 
@@ -386,4 +395,125 @@ test("delete keeps the conversation on cancellation and clears it only after suc
   assert.equal(elements.delete.disabled, true);
   assert.deepEqual(elements["history-list"].children.filter(row => row.getAttribute("role") === "group")
     .map(row => row.children[0].textContent), ["Autre"]);
+});
+
+test("drag and drop captures files of any extension and Explorer URIs while ignoring plain text", async () => {
+  const { elements, posted, captures, receive, dispatchWindow } = setup();
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
+  assert.equal(captures.get("dragenter"), true);
+  assert.equal(captures.get("dragover"), true);
+  assert.equal(captures.get("drop"), true);
+
+  let textPrevented = false;
+  dispatchWindow("dragover", {
+    dataTransfer: { types: ["text/plain"], items: [{ kind: "string" }] },
+    preventDefault() { textPrevented = true; },
+    stopImmediatePropagation() {}
+  });
+  assert.equal(textPrevented, false);
+  assert.equal(elements.form.classList.contains("drop-target"), false);
+
+  let filePrevented = false;
+  let fileStopped = false;
+  const moveTransfer = { types: ["Files"], items: [], effectAllowed: "move" };
+  dispatchWindow("dragover", {
+    dataTransfer: moveTransfer,
+    preventDefault() { filePrevented = true; },
+    stopImmediatePropagation() { fileStopped = true; }
+  });
+  assert.equal(filePrevented, true);
+  assert.equal(fileStopped, true);
+  assert.equal(moveTransfer.dropEffect, "move");
+  assert.equal(elements.form.classList.contains("drop-target"), true);
+
+  let dropPrevented = false;
+  let dropStopped = false;
+  dispatchWindow("drop", {
+    dataTransfer: {
+      files: [
+        { name: "Makefile", size: 4, type: "", arrayBuffer: async () => Buffer.from("all:") },
+        { name: "notes.md", size: 2, type: "text/markdown; charset=utf-8", arrayBuffer: async () => Buffer.from("hi") }
+      ]
+    },
+    preventDefault() { dropPrevented = true; },
+    stopPropagation() { dropStopped = true; }
+  });
+  assert.equal(dropPrevented, true);
+  assert.equal(dropStopped, true);
+  assert.equal(elements.form.classList.contains("drop-target"), false);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const fileMessages = posted.filter(message => message.type === "attachDroppedFile");
+  assert.equal(fileMessages.length, 2);
+  assert.deepEqual({ ...fileMessages[0] }, {
+    type: "attachDroppedFile", sessionID: "s1", name: "Makefile", mimeType: "application/octet-stream", data: "YWxsOg=="
+  });
+  assert.deepEqual({ ...fileMessages[1] }, {
+    type: "attachDroppedFile", sessionID: "s1", name: "notes.md", mimeType: "text/markdown", data: "aGk="
+  });
+
+  let uriPrevented = false;
+  let uriStopped = false;
+  dispatchWindow("dragover", {
+    dataTransfer: { types: ["resourceurls", "text/uri-list"], items: [] },
+    preventDefault() { uriPrevented = true; },
+    stopImmediatePropagation() { uriStopped = true; }
+  });
+  assert.equal(uriPrevented, true);
+  assert.equal(uriStopped, true);
+  dispatchWindow("drop", {
+    dataTransfer: {
+      files: [],
+      getData: type => type === "resourceurls" ? '["file:///workspace/src/app.ts"]' : ""
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1))), {
+    type: "attachDroppedUris", sessionID: "s1", uris: ["file:///workspace/src/app.ts"]
+  });
+
+  let uriListPrevented = false;
+  dispatchWindow("dragover", {
+    dataTransfer: { types: ["text/uri-list"], items: [] },
+    preventDefault() { uriListPrevented = true; },
+    stopImmediatePropagation() {}
+  });
+  assert.equal(uriListPrevented, true);
+  dispatchWindow("drop", {
+    dataTransfer: {
+      types: ["text/uri-list"], items: [], files: [],
+      getData: type => type === "text/uri-list" ? "# comment\nfile:///workspace/notes.txt\n" : ""
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1))), {
+    type: "attachDroppedUris", sessionID: "s1", uris: ["file:///workspace/notes.txt"]
+  });
+  dispatchWindow("drop", {
+    dataTransfer: { types: ["text/uri-list"], items: [], files: [], getData: () => "" },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert.equal(elements.error.textContent, "Could not read the dropped file.");
+});
+
+test("multiple dropped URIs keep sending disabled until every file is attached", () => {
+  const { elements, posted, receive, dispatchWindow } = setup();
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
+  dispatchWindow("drop", {
+    dataTransfer: {
+      types: ["text/uri-list"], items: [], files: [],
+      getData: type => type === "text/uri-list" ? "file:///workspace/a.txt\nfile:///workspace/b.txt" : ""
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  const requests = posted.filter(message => message.type === "attachDroppedUris");
+  assert.equal(requests.length, 2);
+  assert.equal(elements.submit.disabled, true);
+  receive({ type: "attachmentAdded", id: "a", label: "@a.txt", kind: "file" });
+  assert.equal(elements.submit.disabled, true);
+  receive({ type: "attachmentAdded", id: "b", label: "@b.txt", kind: "file" });
+  assert.equal(elements.submit.disabled, false);
 });

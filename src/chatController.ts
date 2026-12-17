@@ -456,9 +456,8 @@ export class Chat {
     }
   }
 
-  async attachExplorerFiles(uris: vscode.Uri[]): Promise<void> {
+  private async attachWorkspaceUris(uris: vscode.Uri[], source?: "explorer"): Promise<void> {
     if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
-    await this.initialLoad;
     const sessionID = this.sessionID ?? "";
     const checkCapacity = () => {
       if (this.attachments.size + uris.length > maxAttachments) {
@@ -475,8 +474,14 @@ export class Chat {
       this.addAttachment({
         label: `@${path}`, kind: "file",
         file: { uri: location, source: { type: "uri", uri: location }, name: path }
-      }, "explorer");
+      }, source);
     }
+  }
+
+  async attachExplorerFiles(uris: vscode.Uri[]): Promise<void> {
+    if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
+    await this.initialLoad;
+    await this.attachWorkspaceUris(uris, "explorer");
   }
 
   private async openWorkspaceFile(path: string, line: number): Promise<void> {
@@ -543,20 +548,30 @@ export class Chat {
         if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
         this.assertContextSession(message.sessionID);
         const name = basename(message.name.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f]/g, "").trim();
-        const mimeType = message.mimeType.toLowerCase();
+        const mimeType = (message.mimeType.split(";")[0] ?? "").trim().toLowerCase() || "application/octet-stream";
         if (!name || name.length > 255 || !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mimeType) ||
             !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(message.data)) {
           throw new Error(vscode.l10n.t("The dropped file is invalid."));
         }
         const content = Buffer.from(message.data, "base64");
         if (!content.length || content.length > maxDroppedFileBytes) {
-          throw new Error(vscode.l10n.t("Dropped files must be smaller than 1 MB."));
+          throw new Error(vscode.l10n.t("Dropped files must be non-empty and no larger than 1 MB."));
         }
         this.addAttachment({
           label: name,
           kind: "file",
           file: inlineFile(name, mimeType, content)
         });
+      } catch (error) {
+        this.post({ type: "attachmentFailed" });
+        throw error;
+      }
+    } else if (message.type === "attachDroppedUris") {
+      try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
+        this.assertContextSession(message.sessionID);
+        if (!message.uris.length) throw new Error(vscode.l10n.t("The dropped file is invalid."));
+        await this.attachWorkspaceUris(message.uris.map(entry => vscode.Uri.parse(entry, true)));
       } catch (error) {
         this.post({ type: "attachmentFailed" });
         throw error;

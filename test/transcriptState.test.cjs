@@ -1,6 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { applyActivity, mergeSnapshot } = require("../media/transcriptState.js");
+const { toChatMessages } = require("../dist/chatActivity.js");
 
 const text = (value, complete = false) => ({ type: "text", ordinal: 0, text: value, complete });
 
@@ -24,4 +25,26 @@ test("an unsaved partial answer stays between the corresponding turns", () => {
   const interrupted = applyActivity(undefined, { id: "partial", part: text("Interrupted") });
   const previous = new Map([["first", first], ["partial", interrupted]]);
   assert.deepEqual([...mergeSnapshot(previous, [first, second]).keys()], ["first", "partial", "second"]);
+});
+
+test("saved text and reasoning use the same per-type ordinals as streamed events", () => {
+  const liveReasoning = applyActivity(undefined, {
+    id: "r", append: true, part: { type: "reasoning", ordinal: 0, text: "Thinking" }
+  });
+  const live = applyActivity(liveReasoning, { id: "r", append: true, part: text("Answer") });
+  const saved = toChatMessages([{
+    id: "r", type: "assistant", time: { created: 1, completed: 2 },
+    content: [
+      { type: "reasoning", text: "Thinking" },
+      { type: "tool", id: "tool", name: "read", state: { status: "completed", input: {}, content: [] } },
+      { type: "text", text: "Answer" },
+      { type: "text", text: "More" }
+    ]
+  }]);
+  const parts = mergeSnapshot(new Map([["r", live]]), saved).get("r").parts;
+  assert.deepEqual([...parts.keys()], ["reasoning:0", "tool:tool", "text:0", "text:1"]);
+  assert.equal(parts.get("text:0").text, "Answer");
+  assert.equal(applyActivity({ id: "r", role: "assistant", parts }, {
+    id: "r", append: true, part: text(" late")
+  }).parts.get("text:0").text, "Answer");
 });

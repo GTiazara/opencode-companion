@@ -33,6 +33,7 @@
     changeTurn: { ...session, messageID: string, action: oneOf("undo", "restore") },
     attachWorkspaceFile: { ...session, path: string },
     attachDroppedFile: { ...session, name: string, mimeType: string, data: string },
+    attachDroppedUris: { ...session, uris: array(string) },
     removeAttachment: { id: string }, terminalOutput: session,
     permission: { requestID: string, decision: oneOf("once", "reject") }
   };

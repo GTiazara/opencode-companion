@@ -31,6 +31,7 @@ export type Incoming =
   | { type: "searchFiles"; query: string }
   | ({ type: "attachWorkspaceFile"; path: string } & Session)
   | ({ type: "attachDroppedFile"; name: string; mimeType: string; data: string } & Session)
+  | ({ type: "attachDroppedUris"; uris: string[] } & Session)
   | { type: "removeAttachment"; id: string }
   | { type: "permission"; requestID: string; decision: "once" | "reject" };
 

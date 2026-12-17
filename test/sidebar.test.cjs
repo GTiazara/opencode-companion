@@ -1,9 +1,13 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
+const path = require("node:path");
+const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const { fileURLToPath, pathToFileURL } = require("node:url");
 const { OpenCodeGateway } = require("../dist/openCodeGateway.js");
 
-function setup() {
+function setup(workspacePath = "/workspace") {
   let provider;
   let command;
   let disposeView;
@@ -25,7 +29,13 @@ function setup() {
     } },
     Uri: {
       joinPath: (...parts) => parts.join("/"),
-      file: fsPath => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` })
+      file: fsPath => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }),
+      parse: value => {
+        const parsed = new URL(value);
+        if (parsed.protocol !== "file:") return { scheme: parsed.protocol.slice(0, -1), fsPath: "", toString: () => value };
+        const fsPath = fileURLToPath(parsed);
+        return { scheme: "file", fsPath, toString: () => pathToFileURL(fsPath).toString() };
+      }
     },
     RelativePattern: class {
       constructor(base, pattern) { this.base = base; this.pattern = pattern; }
@@ -35,7 +45,7 @@ function setup() {
     workspace: {
       isTrusted: true,
       textDocuments: [],
-      workspaceFolders: [{ uri: { scheme: "file", fsPath: "/workspace" } }],
+      workspaceFolders: [{ uri: { scheme: "file", fsPath: workspacePath } }],
       registerTextDocumentContentProvider: () => ({ dispose() {} }),
       fs: { stat: async () => ({ type: 1 }) },
       findFiles: async () => [],
@@ -609,4 +619,43 @@ test("an untrusted workspace can read history but cannot mutate an OpenCode sess
   assert.equal(mutate.mock.callCount(), 0);
   assert.equal(dialogs.length, 0);
   assert.ok(posted.some(message => message.type === "deleteFinished"));
+});
+
+test("dropped files with any MIME parameters and dropped workspace URIs attach context safely", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "opencode-drop-uri-"));
+  const workspace = path.join(root, "workspace");
+  const outside = path.join(root, "outside");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await Promise.all([mkdir(workspace), mkdir(outside)]);
+  const insideFile = path.join(workspace, "data.custom");
+  const outsideFile = path.join(outside, "secret.txt");
+  await Promise.all([writeFile(insideFile, "payload"), writeFile(outsideFile, "secret")]);
+
+  const { provider, posted, dispose } = setup(workspace);
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+
+  await chat.handle({
+    type: "attachDroppedFile",
+    sessionID: session.id,
+    name: "Makefile",
+    mimeType: "text/plain; charset=utf-8",
+    data: Buffer.from("all:").toString("base64")
+  });
+  assert.equal(posted.findLast(message => message.type === "attachmentAdded").label, "Makefile");
+
+  await chat.handle({
+    type: "attachDroppedUris",
+    sessionID: session.id,
+    uris: [pathToFileURL(insideFile).toString()]
+  });
+  assert.equal(posted.findLast(message => message.type === "attachmentAdded").label, "@data.custom");
+
+  await assert.rejects(
+    chat.handle({ type: "attachDroppedUris", sessionID: session.id, uris: [pathToFileURL(outsideFile).toString()] }),
+    /selected workspace/
+  );
+  assert.equal(posted.at(-1).type, "attachmentFailed");
 });
