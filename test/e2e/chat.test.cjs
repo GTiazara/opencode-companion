@@ -84,7 +84,7 @@ function openCodeFixture() {
   };
 }
 
-test("VS Code sends a prompt, answers a permission request, reconnects, and refreshes the chat", { timeout: 60000 }, async t => {
+test("VS Code sends a prompt, answers a permission request, reconnects, and refreshes the chat", { timeout: 90000 }, async t => {
   const fixture = openCodeFixture();
   const root = await mkdtemp(join(tmpdir(), "opencode-companion-e2e-"));
   const workspace = join(root, "workspace");
@@ -127,7 +127,16 @@ test("VS Code sends a prompt, answers a permission request, reconnects, and refr
     const chatModels = chat.locator("#models");
     const chatSessions = chat.locator("#sessions");
 
-    await chatIcon.click();
+    try {
+      // The first click also waits for VS Code to register the view container.
+      await chatIcon.click({ timeout: 30000 });
+    } catch (error) {
+      const labels = await activityBar.locator("[aria-label]").evaluateAll(
+        entries => entries.map(entry => entry.getAttribute("aria-label"))
+      ).catch(diagnosticError => `Unavailable: ${diagnosticError.message}`);
+      t.diagnostic(`VS Code activity bar labels: ${JSON.stringify(labels)}`);
+      throw error;
+    }
     await status.getByText("Connected", { exact: true }).waitFor();
     await chatModels.getByText("fixture / Local test model", { exact: true }).waitFor({ state: "attached" });
     assert.equal(fixture.count("GET /api/session"), 1);
