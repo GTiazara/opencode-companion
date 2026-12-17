@@ -1,13 +1,41 @@
 import * as vscode from "vscode";
-import type { SessionMessageInfo, PermissionRequest, ModelRef } from "@opencode/client";
+import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
+import type { SessionMessageInfo, PermissionRequest, ModelRef, SessionPromptInput } from "@opencode/client";
 import { activityUpdate, toChatMessages } from "./chatActivity.js";
 
 import { OpenCodeGateway, subscribeWithReconnect } from "./openCodeGateway.js";
+import { activeEditorAttachment, resolveWorkspaceFile, searchWorkspaceFiles } from "./workspaceContext.js";
+import { captureNextTerminalOutput } from "./terminalOutput.js";
 import { isIncoming, type Incoming, type Outgoing, type Execution } from "../media/chatProtocol.js";
 const isRunning = (execution?: Execution) => execution?.state === "running" || execution?.state === "retrying";
+const maxAttachments = 8;
+const maxDroppedFileBytes = 1_000_000;
+
+type PromptFile = NonNullable<SessionPromptInput["files"]>[number];
+type ContextAttachment = { id: string; label: string; kind: "file" | "terminal"; file: PromptFile; mentionText?: string };
 
 function modelKey(model: ModelRef): string {
   return JSON.stringify([model.providerID, model.id]);
+}
+
+function inlineFile(name: string, mimeType: string, data: Buffer, description?: string): PromptFile {
+  return {
+    uri: `data:${mimeType};base64,${data.toString("base64")}`,
+    source: { type: "inline" },
+    name,
+    ...(description ? { description } : {})
+  };
+}
+
+function promptFilesFromMessage(message: Extract<SessionMessageInfo, { type: "user" }>): PromptFile[] | undefined {
+  return message.files?.map(file => ({
+    uri: file.source.type === "uri" ? file.source.uri : `data:${file.mime};base64,${file.data}`,
+    source: file.source,
+    name: file.name,
+    description: file.description,
+    mention: file.mention
+  }));
 }
 
 export class Chat {
@@ -19,6 +47,7 @@ export class Chat {
   private readonly sessionAgents = new Map<string, string | undefined>();
   private sessionsEpoch = 0;
   private readonly sessionModels = new Map<string, ModelRef | undefined>();
+  private readonly attachments = new Map<string, ContextAttachment>();
   private readonly executions = new Map<string, Execution>();
   private readonly stopping = new Set<string>();
   private models = new Map<string, ModelRef>();
@@ -33,7 +62,7 @@ export class Chat {
   private disposed = false;
   private ready = false;
   private initialSessionID?: string;
-  private lastPrompt?: { sessionID: string; id: string; text: string };
+  private lastPrompt?: { sessionID: string; id: string; text: string; files?: SessionPromptInput["files"] };
   private sending = false;
   private changingAgent = false;
   private refreshing?: Promise<void>;
@@ -213,11 +242,18 @@ export class Chat {
     } while (cursor && !this.disposed && sessionID === this.sessionID && version === this.refreshVersion);
     if (sessionID === this.sessionID && version === this.refreshVersion) {
       const transcript = toChatMessages(messages);
+      const previousPrompt = this.lastPrompt;
       this.lastPrompt = undefined;
-      for (let i = transcript.length - 1; i >= 0; i--) {
-        const prompt = transcript[i];
-        if (prompt?.role === "user" && prompt.text.trim()) {
-          this.lastPrompt = { sessionID, id: prompt.id, text: prompt.text };
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const prompt = messages[i];
+        if (prompt?.type === "user" && prompt.text.trim()) {
+          const files = promptFilesFromMessage(prompt) ??
+            (previousPrompt?.sessionID === sessionID && previousPrompt.text === prompt.text
+              ? previousPrompt.files : undefined);
+          this.lastPrompt = {
+            sessionID, id: prompt.id, text: prompt.text,
+            ...(files?.length ? { files } : {})
+          };
           break;
         }
       }
@@ -278,17 +314,88 @@ export class Chat {
     return { id: permission.id, action: permission.action, resources: permission.resources, message: permission.message };
   }
 
-  private async select(sessionID: string): Promise<void> {
+  private async select(sessionID: string, preserveAttachments = false): Promise<void> {
     if (!this.sessions.has(sessionID)) throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
+    if (this.sessionID !== sessionID && !preserveAttachments) this.clearAttachments();
     this.sessionID = sessionID;
     this.lastPrompt = undefined;
     this.selectedModel = this.sessionModels.get(sessionID) ?? this.defaultModel;
     this.selectedAgent = this.sessionAgents.get(sessionID) ?? this.defaultAgent;
-    this.post({ type: "selected", sessionID, title: this.sessionTitles.get(sessionID) ?? vscode.l10n.t("Untitled conversation") });
+    this.post({
+      type: "selected", sessionID,
+      title: this.sessionTitles.get(sessionID) ?? vscode.l10n.t("Untitled conversation"),
+      ...(preserveAttachments ? { preserveAttachments: true } : {})
+    });
     this.postModelSelection();
     this.postAgentSelection();
     this.postExecution(sessionID);
     await this.refreshSession(sessionID);
+  }
+
+  private clearAttachments(): void {
+    if (!this.attachments.size) return;
+    this.attachments.clear();
+    this.post({ type: "attachmentsCleared" });
+  }
+
+  private addAttachment(attachment: Omit<ContextAttachment, "id">): void {
+    if (this.attachments.size >= maxAttachments) {
+      throw new Error(vscode.l10n.t("You can attach up to {0} context items.", maxAttachments));
+    }
+    const id = randomUUID();
+    this.attachments.set(id, { ...attachment, id });
+    this.post({ type: "attachmentAdded", id, label: attachment.label, kind: attachment.kind });
+  }
+
+  private async attachActiveEditor(): Promise<void> {
+    const editor = activeEditorAttachment(this.directory);
+    if (!editor) throw new Error(vscode.l10n.t("Open a file in the selected workspace first."));
+    const file = editor.inlineContent === undefined
+      ? { uri: editor.uri, source: { type: "uri" as const, uri: editor.uri }, name: editor.path }
+      : inlineFile(editor.path, "text/plain", Buffer.from(editor.inlineContent), editor.description);
+    if (file.uri.length > maxDroppedFileBytes * 2) {
+      throw new Error(vscode.l10n.t("The file is too large to attach."));
+    }
+    this.addAttachment({
+      label: editor.description ? `${editor.path} (${editor.description})` : editor.path,
+      kind: "file",
+      file
+    });
+  }
+
+  private async attachWorkspaceFile(path: string): Promise<void> {
+    const file = resolveWorkspaceFile(this.directory, path);
+    if (!file) throw new Error(vscode.l10n.t("The file is outside the selected workspace."));
+    await vscode.workspace.fs.stat(file.uri);
+    this.addAttachment({
+      label: file.path,
+      kind: "file",
+      mentionText: `@${file.path}`,
+      file: { uri: file.uri.toString(), source: { type: "uri", uri: file.uri.toString() }, name: file.path }
+    });
+  }
+
+  private assertContextSession(sessionID: string): void {
+    if (sessionID !== (this.sessionID ?? "")) {
+      throw new Error(vscode.l10n.t("The conversation changed. Attach the context again."));
+    }
+  }
+
+  private async openWorkspaceFile(path: string, line: number): Promise<void> {
+    const file = resolveWorkspaceFile(this.directory, path);
+    if (!file) throw new Error(vscode.l10n.t("This link does not point to a file in the selected workspace."));
+    try {
+      await vscode.workspace.fs.stat(file.uri);
+      const document = await vscode.workspace.openTextDocument(file.uri);
+      const targetLine = Math.min(Math.max(0, line - 1), document.lineCount - 1);
+      const position = new vscode.Position(targetLine, 0);
+      await vscode.window.showTextDocument(document, {
+        selection: new vscode.Range(position, position),
+        preserveFocus: false
+      });
+    } catch (error) {
+      throw new Error(vscode.l10n.t("Could not open the linked workspace file."), { cause: error });
+    }
   }
 
   private async handle(message: Incoming): Promise<void> {
@@ -305,6 +412,78 @@ export class Chat {
       await this.select(session.id);
     } else if (message.type === "select") {
       await this.select(message.sessionID);
+    } else if (message.type === "attachActive") {
+      try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
+        this.assertContextSession(message.sessionID);
+        await this.attachActiveEditor();
+        this.assertContextSession(message.sessionID);
+      } catch (error) {
+        this.post({ type: "attachmentFailed" });
+        throw error;
+      }
+    } else if (message.type === "searchFiles") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before searching workspace files."));
+      const paths = await searchWorkspaceFiles(this.directory, message.query);
+      this.post({ type: "fileSuggestions", query: message.query, paths });
+    } else if (message.type === "attachWorkspaceFile") {
+      try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
+        this.assertContextSession(message.sessionID);
+        await this.attachWorkspaceFile(message.path);
+        this.assertContextSession(message.sessionID);
+      } catch (error) {
+        this.post({ type: "attachmentFailed" });
+        throw error;
+      }
+    } else if (message.type === "attachDroppedFile") {
+      try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
+        this.assertContextSession(message.sessionID);
+        const name = basename(message.name.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f]/g, "").trim();
+        const mimeType = message.mimeType.toLowerCase();
+        if (!name || name.length > 255 || !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mimeType) ||
+            !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(message.data)) {
+          throw new Error(vscode.l10n.t("The dropped file is invalid."));
+        }
+        const content = Buffer.from(message.data, "base64");
+        if (!content.length || content.length > maxDroppedFileBytes) {
+          throw new Error(vscode.l10n.t("Dropped files must be smaller than 1 MB."));
+        }
+        this.addAttachment({
+          label: name,
+          kind: "file",
+          file: inlineFile(name, mimeType, content)
+        });
+      } catch (error) {
+        this.post({ type: "attachmentFailed" });
+        throw error;
+      }
+    } else if (message.type === "removeAttachment") {
+      if (!this.attachments.delete(message.id)) throw new Error(vscode.l10n.t("This context item is no longer available."));
+      this.post({ type: "attachmentRemoved", id: message.id });
+    } else if (message.type === "terminalOutput") {
+      try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
+        const terminal = vscode.window.activeTerminal;
+        if (!terminal) throw new Error(vscode.l10n.t("Select an integrated terminal first."));
+        if (!terminal.shellIntegration) throw new Error(vscode.l10n.t("Shell integration is not available in the active terminal."));
+        this.assertContextSession(message.sessionID);
+        this.post({ type: "terminalCaptureStarted" });
+        const output = await captureNextTerminalOutput(terminal);
+        this.assertContextSession(message.sessionID);
+        if (!output) throw new Error(vscode.l10n.t("The terminal command produced no text output."));
+        this.addAttachment({
+          label: vscode.l10n.t("Terminal output"),
+          kind: "terminal",
+          file: inlineFile("terminal-output.txt", "text/plain", Buffer.from(output))
+        });
+      } catch (error) {
+        this.post({ type: "attachmentFailed" });
+        throw error;
+      }
+    } else if (message.type === "openFile") {
+      await this.openWorkspaceFile(message.path, message.line);
     } else if (message.type === "delete") {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before deleting a conversation."));
@@ -361,13 +540,29 @@ export class Chat {
       const text = message.type === "retry" ? prompt?.text : message.text.trim();
       if (!text) throw new Error(vscode.l10n.t("The message is empty."));
       if (this.sending) throw new Error(vscode.l10n.t("A response is already running."));
+      const requestedAttachments: (PromptFile | undefined)[] = message.type === "retry"
+        ? [...(prompt?.files ?? [])]
+        : message.attachmentIDs.map(id => this.attachments.get(id)?.file);
+      if (requestedAttachments.some(file => !file) ||
+          (message.type === "send" && new Set(message.attachmentIDs).size !== message.attachmentIDs.length)) {
+        throw new Error(vscode.l10n.t("One or more attached context items are no longer available."));
+      }
+      const files: PromptFile[] = requestedAttachments.map((file, index) => {
+        if (message.type === "retry") return file!;
+        const attachment = this.attachments.get(message.attachmentIDs[index]!);
+        const start = attachment?.mentionText ? text.indexOf(attachment.mentionText) : -1;
+        return start < 0 ? file! : {
+          ...file!,
+          mention: { start, end: start + attachment!.mentionText!.length, text: attachment!.mentionText! }
+        };
+      });
       this.sending = true;
       let sessionID: string;
       try {
         if (!this.sessionID) {
           const session = await this.getClient().createSession(this.selectedModel, this.agentsSupported ? this.selectedAgent : undefined);
           await this.listSessions();
-          await this.select(session.id);
+          await this.select(session.id, true);
         }
         if (!this.sessionID) throw new Error(vscode.l10n.t("Could not select the new conversation."));
         sessionID = this.sessionID;
@@ -376,8 +571,12 @@ export class Chat {
         }
         this.executions.delete(sessionID);
         this.postExecution(sessionID);
-        await this.getClient().prompt(sessionID, text);
-        this.lastPrompt = undefined;
+        await this.getClient().prompt(sessionID, text, files);
+        this.lastPrompt = { sessionID, id: "", text, ...(files.length ? { files } : {}) };
+        if (message.type === "send" && message.attachmentIDs.length) {
+          for (const id of message.attachmentIDs) this.attachments.delete(id);
+          this.post({ type: "attachmentsCleared" });
+        }
       } finally {
         this.sending = false;
       }

@@ -43,6 +43,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     connecting: vscode.l10n.t("Connecting..."),
     newConversation: vscode.l10n.t("New conversation"),
     refresh: vscode.l10n.t("Refresh conversations and models"),
+    refreshShort: vscode.l10n.t("Refresh"),
     deleteConversation: vscode.l10n.t("Delete selected conversation"),
     deleteFromHistory: vscode.l10n.t("Delete conversation: {0}", "{0}"),
     history: vscode.l10n.t("Conversation history"),
@@ -66,6 +67,17 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     welcomeDetail: vscode.l10n.t("Ask a question, explore your code, or describe a task."),
     message: vscode.l10n.t("Message"),
     placeholder: vscode.l10n.t("Ask OpenCode Prompt GUI anything..."),
+    addContext: vscode.l10n.t("Add context"),
+    addActiveFile: vscode.l10n.t("Attach active file or selection"),
+    addFiles: vscode.l10n.t("Attach files..."),
+    addTerminal: vscode.l10n.t("Attach terminal output"),
+    removeAttachment: vscode.l10n.t("Remove attachment: {0}", "{0}"),
+    fileSearch: vscode.l10n.t("Search workspace files"),
+    noFilesFound: vscode.l10n.t("No matching workspace files."),
+    dropFiles: vscode.l10n.t("Drop files here to attach"),
+    waitingTerminal: vscode.l10n.t("Run a command in the active terminal to capture its output."),
+    droppedFileTooLarge: vscode.l10n.t("Dropped files must be smaller than 1 MB."),
+    droppedFileReadFailed: vscode.l10n.t("Could not read the dropped file."),
     sendHint: vscode.l10n.t("Enter to send"),
     newlineHint: vscode.l10n.t("Shift + Enter for a new line"),
     send: vscode.l10n.t("Send"),
@@ -111,10 +123,10 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <template id="history-delete-icon">
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></template>
     <button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
+    <button id="refresh" type="button" class="icon-button" title="${escapeHtml(text.refresh)}" aria-label="${escapeHtml(text.refreshShort)}">&#x21bb;</button>
     <details id="more-menu" class="popover" name="chat-menu"><summary id="more-button" class="icon-button" title="${escapeHtml(text.more)}" aria-label="${escapeHtml(text.more)}">&#x22ef;</summary>
     <div class="popover-menu" role="menu">
     <button id="rename" class="menu-item" role="menuitem" disabled>${escapeHtml(text.rename)}</button>
-    <button id="refresh" class="menu-item" role="menuitem">${escapeHtml(text.refresh)}</button>
     <button id="delete" class="menu-item" role="menuitem" disabled>${escapeHtml(text.deleteConversation)}</button>
     </div></details></div></div>
     <div class="toolbar-row"><details id="agent-menu" class="agent-menu" name="chat-menu">
@@ -129,6 +141,18 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <div id="welcome" class="welcome"><div class="welcome-icon" aria-hidden="true">&lt;/&gt;</div><strong>${escapeHtml(text.welcome)}</strong>
     <p>${escapeHtml(text.welcomeDetail)}</p></div>
     <form id="form">
+    <div class="composer-context">
+    <details id="context-menu" class="popover" name="chat-menu"><summary id="attach-button" class="icon-button" title="${escapeHtml(text.addContext)}" aria-label="${escapeHtml(text.addContext)}">&#xFF0B;</summary>
+    <div class="popover-menu" role="menu">
+    <button id="attach-active" type="button" class="menu-item" role="menuitem">${escapeHtml(text.addActiveFile)}</button>
+    <button id="attach-files" type="button" class="menu-item" role="menuitem">${escapeHtml(text.addFiles)}</button>
+    <button id="attach-terminal" type="button" class="menu-item" role="menuitem">${escapeHtml(text.addTerminal)}</button>
+    </div></details><input id="file-picker" type="file" multiple hidden>
+    <span class="attachment-hint">${escapeHtml(text.dropFiles)}</span>
+    </div>
+    <div id="attachments" class="attachments" aria-label="${escapeHtml(text.addContext)}"></div>
+    <div id="attachment-status" class="attachment-status" role="status" hidden></div>
+    <div id="file-suggestions" class="file-suggestions" role="listbox" aria-label="${escapeHtml(text.fileSearch)}" hidden></div>
     <textarea id="input" aria-label="${escapeHtml(text.message)}" placeholder="${escapeHtml(text.placeholder)}" rows="3" required></textarea>
     <div class="composer-options"><div class="agent-modes" role="group" aria-label="${escapeHtml(text.agentMode)}">
     <button id="mode-build" class="transcript-button" type="button" aria-pressed="false" hidden>${escapeHtml(text.build)}</button>

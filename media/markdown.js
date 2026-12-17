@@ -44,7 +44,50 @@
     }
   }
 
-  globalThis.renderChatMarkdown = (source, copy, openLink) => {
+  function sourceReference(value) {
+    if (typeof value !== "string" || value.startsWith("/") || value.includes("\\") ||
+        /^[a-z][a-z\d+.-]*:/i.test(value)) return;
+    let path = value;
+    let line = 1;
+    const fragment = /#L(\d+)$/i.exec(path);
+    if (fragment) {
+      line = Number(fragment[1]);
+      path = path.slice(0, fragment.index);
+    } else {
+      const suffix = /:(\d+)(?::\d+)?$/.exec(path);
+      if (suffix) {
+        line = Number(suffix[1]);
+        path = path.slice(0, suffix.index);
+      }
+    }
+    if (!path || !Number.isSafeInteger(line) || line < 1 ||
+        !/(?:^|\/)[^/]+\.[A-Za-z0-9_-]+$/.test(path) ||
+        path.split("/").some(part => !part || part === "." || part === "..")) return;
+    return { path, line };
+  }
+
+  function appendFileLinks(parent, content, openFile) {
+    const pattern = /(?<![\w/@.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z0-9_-]+(?::\d+(?::\d+)?)?)(?![\w/.-])/g;
+    let cursor = 0;
+    for (const match of content.matchAll(pattern)) {
+      const reference = sourceReference(match[1]);
+      if (!reference) continue;
+      const start = match.index;
+      parent.append(content.slice(cursor, start));
+      const link = document.createElement("a");
+      link.href = "#";
+      link.textContent = match[1];
+      link.addEventListener("click", event => {
+        event.preventDefault();
+        openFile(reference.path, reference.line);
+      });
+      parent.append(link);
+      cursor = start + match[1].length;
+    }
+    parent.append(content.slice(cursor));
+  }
+
+  globalThis.renderChatMarkdown = (source, copy, openLink, openFile) => {
     const root = document.createElement("div");
     root.className = "markdown";
     const stack = [root];
@@ -58,12 +101,19 @@
           let node;
           if (kind === "link") {
             const href = externalLink(token.attrGet("href"));
-            node = document.createElement(href ? "a" : "span");
+            const reference = sourceReference(token.attrGet("href"));
+            node = document.createElement(href || reference ? "a" : "span");
             if (href) {
               node.href = href;
               node.addEventListener("click", event => {
                 event.preventDefault();
                 openLink(href);
+              });
+            } else if (reference) {
+              node.href = "#";
+              node.addEventListener("click", event => {
+                event.preventDefault();
+                openFile(reference.path, reference.line);
               });
             }
           } else {
@@ -82,7 +132,8 @@
           parent.append(code);
         } else if (token.type === "softbreak" || token.type === "hardbreak") parent.append(document.createElement("br"));
         else if (token.type === "hr") parent.append(document.createElement("hr"));
-        else if (token.type === "image" || token.content) parent.append(token.content);
+        else if (token.type === "image") parent.append(token.content);
+        else if (token.content) appendFileLinks(parent, token.content, openFile);
       }
     }
     render(parser.parse(source, {}));

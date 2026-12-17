@@ -23,13 +23,28 @@ function setup() {
       const localized = vscode.env.language.startsWith("fr") ? translations[message] ?? message : message;
       return localized.replace(/\{(\d+)\}/g, (match, index) => args[index] ?? match);
     } },
-    Uri: { joinPath: (...parts) => parts.join("/") },
+    Uri: {
+      joinPath: (...parts) => parts.join("/"),
+      file: fsPath => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` })
+    },
+    RelativePattern: class {
+      constructor(base, pattern) { this.base = base; this.pattern = pattern; }
+    },
+    Position: class { constructor(line, character) { this.line = line; this.character = character; } },
+    Range: class { constructor(start, end) { this.start = start; this.end = end; } },
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ uri: { scheme: "file", fsPath: "/workspace" } }],
+      fs: { stat: async () => ({ type: 1 }) },
+      findFiles: async () => [],
+      openTextDocument: async uri => ({ uri, lineCount: 1 }),
       onDidChangeWorkspaceFolders: () => ({ dispose() {} })
     },
     window: {
+      activeTextEditor: undefined,
+      activeTerminal: undefined,
+      onDidStartTerminalShellExecution: () => ({ dispose() {} }),
+      showTextDocument: async () => {},
       showWarningMessage: async (...args) => { dialogs.push(args); return choice; },
       showInputBox: async options => {
         dialogs.push([options]);
@@ -51,7 +66,7 @@ function setup() {
     }
   };
   const load = Module._load;
-  for (const file of ["extension", "chatController", "chatWebview"]) {
+  for (const file of ["extension", "chatController", "chatWebview", "workspaceContext", "terminalOutput"]) {
     delete require.cache[require.resolve(`../dist/${file}.js`)];
   }
   Module._load = function (id, ...args) {
@@ -492,7 +507,9 @@ test("retry uses only the last saved prompt of the selected conversation", async
   listMessages.mock.mockImplementation(async () => ({
     data: [
       { id: "old", type: "user", text: "Old request" },
-      { id: "last", type: "user", text: "Last request" }
+      { id: "last", type: "user", text: "Last request", files: [{
+        data: "YQ==", mime: "text/plain", source: { type: "inline" }, name: "notes.txt"
+      }] }
     ],
     cursor: {}
   }));
@@ -504,7 +521,60 @@ test("retry uses only the last saved prompt of the selected conversation", async
   await assert.rejects(chat.handle({ ...request, messageID: "old" }), /last request changed/);
   assert.equal(prompt.mock.callCount(), 0);
   await chat.handle(request);
-  assert.deepEqual(prompt.mock.calls[0].arguments, [{ sessionID: session.id, text: "Last request" }]);
+  assert.deepEqual(prompt.mock.calls[0].arguments, [{
+    sessionID: session.id,
+    text: "Last request",
+    files: [{
+      uri: "data:text/plain;base64,YQ==",
+      source: { type: "inline" },
+      name: "notes.txt",
+      description: undefined,
+      mention: undefined
+    }]
+  }]);
+});
+
+test("active selections and workspace mentions are sent as OpenCode file context", async t => {
+  const { provider, vscode, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  vscode.window.activeTextEditor = {
+    document: {
+      uri: {
+        scheme: "file",
+        fsPath: "/workspace/src/app.ts",
+        toString: () => "file:///workspace/src/app.ts"
+      },
+      isDirty: true,
+      getText: selection => selection ? "selected()" : "unsaved file"
+    },
+    selection: { isEmpty: false, start: { line: 2 }, end: { line: 3 } }
+  };
+  await chat.handle({ type: "attachActive", sessionID: session.id });
+  const selectionID = posted.findLast(message => message.type === "attachmentAdded").id;
+  const prompts = [];
+  chat.client.sdk.session.prompt = async input => { prompts.push(input); };
+  await chat.handle({ type: "send", text: "Inspect this selection", attachmentIDs: [selectionID] });
+  assert.deepEqual(prompts[0].files, [{
+    uri: `data:text/plain;base64,${Buffer.from("selected()").toString("base64")}`,
+    source: { type: "inline" },
+    name: "src/app.ts",
+    description: "Selection, lines 3-4"
+  }]);
+
+  await chat.handle({ type: "attachWorkspaceFile", sessionID: session.id, path: "src/app.ts" });
+  const fileID = posted.findLast(message => message.type === "attachmentAdded").id;
+  await chat.handle({ type: "send", text: "Read @src/app.ts", attachmentIDs: [fileID] });
+  assert.equal(prompts[1].files[0].uri, "file:///workspace/src/app.ts");
+  assert.deepEqual(prompts[1].files[0].mention, {
+    start: 5, end: 16, text: "@src/app.ts"
+  });
+  await assert.rejects(
+    chat.handle({ type: "attachWorkspaceFile", sessionID: session.id, path: "../outside.ts" }),
+    /outside the selected workspace/
+  );
 });
 
 test("an untrusted workspace can read history but cannot mutate an OpenCode session", async t => {

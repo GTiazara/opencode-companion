@@ -66,8 +66,8 @@ suivez les instructions. Ne partagez jamais vos clés dans le chat.
    modes sont disponibles. Choisissez aussi le modèle dans le composeur.
 4. Le bouton **Historique** ouvre la liste des conversations. La corbeille
    de chaque ligne supprime cette conversation après confirmation, sans avoir
-   à l'ouvrir. Le menu **⋯** permet de renommer, d'actualiser ou de supprimer
-   la conversation sélectionnée.
+   à l'ouvrir. Le menu **⋯** permet de renommer ou de supprimer la conversation
+   sélectionnée. Le bouton **↻** actualise les conversations et les modèles.
    Le bouton **+** crée une conversation. Un seul menu peut être ouvert à
    la fois. Entrée envoie le message ; Maj+Entrée ajoute une ligne ; Échap
    ferme le menu ouvert ou arrête la réponse en cours.
@@ -83,6 +83,21 @@ de code pris en charge. **Copier le message** copie le texte d'origine ;
 lire sans être ramené en bas, puis utilisez **Aller en bas** pour reprendre
 le suivi. **Réessayer la dernière demande** renvoie le dernier texte dans la
 même conversation, sans remplacer la réponse précédente ni effacer le brouillon.
+
+Le bouton **Ajouter du contexte** permet de joindre le fichier actif ou la
+sélection de l’éditeur, ou de choisir des fichiers. Vous pouvez aussi déposer
+des fichiers sur le panneau, ou saisir `@` suivi d’un nom pour choisir un
+fichier de l’espace de travail. Chaque élément joint apparaît sous forme de
+puce retirable. La limite est de huit éléments, avec un maximum de 1 Mo par
+fichier déposé.
+
+Pour joindre une sortie de terminal, choisissez **Joindre la sortie du
+terminal**, puis exécutez une commande dans le terminal intégré actif. Cette
+capture ponctuelle nécessite l’intégration du shell et ne récupère que la
+sortie de la prochaine commande (20 000 caractères maximum, attente limitée à
+60 secondes). Les chemins de fichiers relatifs tels que `src/app.ts:12` dans
+les réponses sont cliquables et ouvrent le fichier à la ligne indiquée, dans
+l’espace de travail sélectionné.
 
 Les conversations et les modèles sont actualisés à la réouverture du panneau.
 Le bouton d'actualisation permet aussi de les rafraîchir manuellement.
@@ -101,6 +116,9 @@ L'extension communique avec le service OpenCode local. Selon votre configuration
 OpenCode et le fournisseur de modèle choisi, vos messages et des éléments de
 votre projet peuvent être transmis à ce fournisseur. Consultez ses conditions
 avant utilisation.
+Les fichiers et sorties de terminal que vous joignez sont inclus dans le
+message envoyé au modèle sélectionné. La capture du terminal ne commence
+qu’après votre action et ne lit pas les commandes précédentes.
 
 OpenCode peut lire et modifier des fichiers ou exécuter des commandes selon sa
 configuration et les permissions accordées. Vérifiez chaque demande
@@ -113,16 +131,22 @@ d'autorisation.
 ## Limites
 
 - Les 100 conversations racines les plus récentes du dossier sont proposées.
-- Les pièces jointes, les variantes de modèle, les formulaires interactifs et
-  l'affichage détaillé des outils ne sont pas encore pris en charge.
-- Les réponses sont affichées en texte brut. Un modèle présent dans la liste
-  peut nécessiter une authentification auprès de son fournisseur.
+- Les pièces jointes sont limitées à huit éléments et 1 Mo par fichier déposé.
+- La capture de terminal exige l’intégration du shell et ne peut joindre que la
+  sortie d’une commande lancée après la demande de capture.
+- Les variantes de modèle et les formulaires interactifs ne sont pas encore
+  pris en charge.
+- Les réponses terminées sont rendues en Markdown sûr avec coloration des
+  langages de code pris en charge. Un modèle présent dans la liste peut
+  nécessiter une authentification auprès de son fournisseur.
 
 ## Développement et paquet local
 
 L'activation et le cycle de vie du panneau restent dans [`src/extension.ts`](src/extension.ts).
 Le [contrôleur](src/chatController.ts) orchestre les commandes et l'état d'exécution ;
 l'[adaptateur OpenCode](src/openCodeGateway.ts) possède les appels SDK et la reconnexion.
+La [gestion du contexte de fichiers](src/workspaceContext.ts) et la
+[capture ponctuelle du terminal](src/terminalOutput.ts) isolent les API de l’IDE.
 Le [template](src/chatWebview.ts) se charge des ressources et de la CSP.
 Les [messages](media/chatProtocol.js) sont validés à la réception des deux côtés.
 La [fusion de la transcription](media/transcriptState.js) ne dépend pas du DOM.
@@ -161,13 +185,13 @@ Vous pouvez aussi installer le VSIX depuis un terminal, en remplaçant le nom du
 fichier par celui du paquet généré :
 
 ```bash
-code --install-extension ./opencode-companion-0.2.0.vsix
+code --install-extension ./opencode-companion-0.6.0.vsix
 ```
 
 Ou avec VSCodium :
 
 ```bash
-codium --install-extension ./opencode-companion-0.2.0.vsix
+codium --install-extension ./opencode-companion-0.6.0.vsix
 ```
 
 Exécutez la commande depuis le dossier contenant le VSIX.

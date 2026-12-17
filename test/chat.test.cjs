@@ -13,6 +13,9 @@ class Element {
     this.value = "";
     this.disabled = false;
     this.hidden = false;
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.classList = { add() {}, remove() {}, contains: () => false };
   }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name] ?? null; }
@@ -29,6 +32,11 @@ class Element {
   }
   querySelector() { return this.children[1]; }
   requestSubmit() { this.listeners.submit({ preventDefault() {} }); }
+  setRangeText(value, start, end) {
+    this.value = `${this.value.slice(0, start)}${value}${this.value.slice(end)}`;
+    this.selectionStart = this.selectionEnd = start + value.length;
+  }
+  focus() {}
 }
 
 function setup(locale = "en") {
@@ -36,9 +44,12 @@ function setup(locale = "en") {
     "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
     "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop",
     "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
-    "welcome", "jump", "retry", "copy-status"];
+    "welcome", "jump", "retry", "copy-status", "attachments", "attachment-status",
+    "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
   elements["history-delete-icon"].content = { cloneNode: () => new Element() };
+  elements["file-suggestions"].hidden = true;
+  elements["attachment-status"].hidden = true;
   const posted = [];
   const listeners = new Map();
   const document = {
@@ -55,6 +66,7 @@ function setup(locale = "en") {
   const chatL10n = Object.fromEntries(Object.entries({
     newConversation: "New conversation", emptyHistory: "No conversations yet.", noAgent: "No agent available",
     deleteFromHistory: "Delete conversation: {0}",
+    removeAttachment: "Remove attachment: {0}", noFilesFound: "No matching workspace files.",
     noAgents: "No agents available", noModelSelected: "No model selected",
     noModels: "No models available", unavailableModel: "{0} (unavailable)", you: "You",
     permissionRequested: "Permission requested: {0}", allowOnce: "Allow once", reject: "Reject",
@@ -75,7 +87,8 @@ function setup(locale = "en") {
     renderChatMarkdown: value => Object.assign(new Element(), { textContent: value }),
     Date: { now: () => time }, setInterval: fn => { tick = fn; }, clearInterval: () => { tick = undefined; },
     requestAnimationFrame: fn => { frame = fn; return 1; },
-    window: { addEventListener: (type, listener) => { listeners.set(type, listener); } }
+    window: { addEventListener: (type, listener) => { listeners.set(type, listener); } },
+    setTimeout, clearTimeout, btoa
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../media/chat.js"), "utf8"), context);
   return {
@@ -178,6 +191,33 @@ test("Enter sends a message; Shift+Enter and composition do not", () => {
   assert.equal(prevented, true);
   assert.equal(posted.at(-1).type, "send");
   assert.equal(posted.at(-1).text, "bonjour");
+  assert.deepEqual(Array.from(posted.at(-1).attachmentIDs), []);
+});
+
+test("workspace mentions become removable attachments included with the prompt", async () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
+  elements.input.value = "Inspect @src/app";
+  elements.input.selectionStart = elements.input.selectionEnd = elements.input.value.length;
+  elements.input.listeners.input();
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.equal(posted.at(-1).type, "searchFiles");
+  assert.equal(posted.at(-1).query, "src/app");
+
+  receive({ type: "fileSuggestions", query: "src/app", paths: ["src/app.ts"] });
+  elements["file-suggestions"].children[0].click();
+  assert.equal(elements.input.value, "Inspect @src/app.ts ");
+  assert.equal(posted.at(-1).type, "attachWorkspaceFile");
+  assert.equal(posted.at(-1).sessionID, "s1");
+  assert.equal(posted.at(-1).path, "src/app.ts");
+  receive({ type: "attachmentAdded", id: "file-1", label: "src/app.ts", kind: "file" });
+  assert.equal(elements.attachments.children[0].children[0].textContent, "src/app.ts");
+  elements.form.listeners.submit({ preventDefault() {} });
+  assert.equal(posted.at(-1).type, "send");
+  assert.equal(posted.at(-1).text, "Inspect @src/app.ts ");
+  assert.deepEqual(Array.from(posted.at(-1).attachmentIDs), ["file-1"]);
+  receive({ type: "sent", sessionID: "s1", text: "Inspect @src/app.ts ", retry: false });
+  assert.equal(elements.attachments.children.length, 0);
 });
 
 test("permission actions carry the requested decision without interpreting resources as HTML", () => {

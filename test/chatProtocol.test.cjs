@@ -6,6 +6,12 @@ test("commands require the fields of their own variant", () => {
   assert.ok(isIncoming({ type: "retry", sessionID: "s1", messageID: "m1" }));
   assert.equal(isIncoming({ type: "retry", sessionID: "s1", text: "not an ID" }), false);
   assert.equal(isIncoming({ type: "stop" }), false);
+  assert.ok(isIncoming({ type: "send", text: "Hello", attachmentIDs: ["file-1"] }));
+  assert.equal(isIncoming({ type: "send", text: "Hello" }), false);
+  assert.ok(isIncoming({ type: "attachActive", sessionID: "" }));
+  assert.equal(isIncoming({ type: "attachDroppedFile", sessionID: "", name: "x.txt", mimeType: "text/plain" }), false);
+  assert.ok(isIncoming({ type: "openFile", path: "src/app.ts", line: 12 }));
+  assert.equal(isIncoming({ type: "openFile", path: "../outside.ts", line: "12" }), false);
   assert.ok(isIncoming({ type: "agent", sessionID: "s1", agentName: "plan" }));
   assert.equal(isIncoming({ type: "agent", sessionID: "s1" }), false);
   assert.ok(isIncoming({ type: "rename", sessionID: "s1" }));

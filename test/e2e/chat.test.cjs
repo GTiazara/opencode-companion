@@ -18,7 +18,7 @@ const partialAnswer = "Partial answer";
 const savedAnswer = `${partialAnswer} continued while disconnected`;
 const codeSample = "const enabled: boolean = true;\n";
 const formattedAnswer = [
-  savedAnswer, "**Formatted** [documentation](https://example.com) [blocked](command:fixture)",
+  savedAnswer, "**Formatted** [documentation](https://example.com) [blocked](command:fixture) src/fixture.ts:12 [source](src/fixture.ts#L12)",
   "<img src=\"https://example.com/image.png\"> ![remote image](https://example.com/image.png)",
   `\`\`\`typescript\n${codeSample}\`\`\``,
   ...Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`)
@@ -90,7 +90,20 @@ function openCodeFixture() {
         return;
       }
       case `POST ${sessionPath}/prompt`:
-        messages.push({ id: `msg_user_${messages.length}`, type: "user", text: payload.text });
+        messages.push({
+          id: `msg_user_${messages.length}`, type: "user", text: payload.text,
+          files: payload.files?.map(file => {
+            const inline = /^data:([^;]+);base64,(.*)$/.exec(file.uri);
+            return {
+              data: inline?.[2] ?? "",
+              mime: inline?.[1] ?? "text/plain",
+              source: file.source,
+              ...(file.name ? { name: file.name } : {}),
+              ...(file.description ? { description: file.description } : {}),
+              ...(file.mention ? { mention: file.mention } : {})
+            };
+          })
+        });
         running = true;
         for (const stream of streams) writeEvent(stream, "session.execution.started", { sessionID });
         return json({ data: {} });
@@ -139,6 +152,8 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     fixture.server.listen(0, "127.0.0.1");
     await once(fixture.server, "listening");
     await Promise.all([mkdir(workspace), mkdir(join(state, "opencode"), { recursive: true }), mkdir(join(profile, "User"), { recursive: true })]);
+    await mkdir(join(workspace, "src"), { recursive: true });
+    await writeFile(join(workspace, "src", "fixture.ts"), Array.from({ length: 14 }, (_, index) => `const line${index + 1} = ${index + 1};`).join("\n"));
     await Promise.all([
       writeFile(join(state, "opencode", "service.json"), JSON.stringify({
         ...serviceInfo, id: "test", url: `http://127.0.0.1:${fixture.server.address().port}`
@@ -202,15 +217,51 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     assert.equal(fixture.count("GET /api/agent"), 1);
     assert.equal(fixture.count("GET /api/model"), 1);
 
-    await input.fill("Hello from the test window");
+    await input.fill("Review @src/fixture");
+    const fileSuggestion = chat.getByRole("option", { name: "src/fixture.ts", exact: true });
+    await fileSuggestion.waitFor();
+    const attachButton = chat.locator("#attach-button");
+    const contextMenu = chat.locator("#context-menu [role=menu]");
+    await attachButton.click();
+    await fileSuggestion.waitFor({ state: "hidden" });
+    await contextMenu.waitFor();
+    assert.ok(await contextMenu.evaluate(menu => {
+      const { left, right, bottom } = menu.getBoundingClientRect();
+      return left >= 0 && right <= window.innerWidth && bottom <= menu.closest("form").getBoundingClientRect().top
+        && [...menu.querySelectorAll("button")].every(button => {
+          const rect = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        });
+    }), "all context actions are reachable above the composer");
+    await input.fill("Review @src/fixtur");
+    await fileSuggestion.waitFor();
+    await contextMenu.waitFor({ state: "hidden" });
+    await fileSuggestion.click();
+    await chat.locator(".attachment-chip").getByText("src/fixture.ts", { exact: true }).waitFor();
+    await input.evaluate(node => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["dropped context"], "notes.txt", { type: "text/plain" }));
+      window.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }));
+    });
+    await chat.locator(".attachment-chip").getByText("notes.txt", { exact: true }).waitFor();
     await input.press("Enter");
     const transcript = chat.locator("#messages");
     const alert = chat.locator("#error");
-    await transcript.getByText("Hello from the test window", { exact: true }).or(alert.filter({ hasText: /\S/ })).first().waitFor();
+    await transcript.getByText("Review @src/fixture.ts", { exact: false }).or(alert.filter({ hasText: /\S/ })).first().waitFor();
     assert.equal(await alert.textContent(), "");
-    assert.deepEqual(fixture.requests.filter(({ route }) => route.startsWith("POST ")), [
-      { route: "POST /api/session", payload: { location: { directory: workspace }, model, agent: "plan" } },
-      { route: `POST ${sessionPath}/prompt`, payload: { text: "Hello from the test window" } }
+    const promptRequest = fixture.requests.find(({ route }) => route === `POST ${sessionPath}/prompt`);
+    assert.equal(promptRequest.payload.text, "Review @src/fixture.ts");
+    assert.deepEqual(promptRequest.payload.files[0], {
+      uri: `file://${join(workspace, "src", "fixture.ts")}`,
+      source: { type: "uri", uri: `file://${join(workspace, "src", "fixture.ts")}` },
+      name: "src/fixture.ts",
+      mention: { start: 7, end: 22, text: "@src/fixture.ts" }
+    });
+    assert.equal(promptRequest.payload.files[1].name, "notes.txt");
+    assert.equal(promptRequest.payload.files[1].source.type, "inline");
+    assert.match(promptRequest.payload.files[1].uri, /^data:text\/plain;base64,/);
+    assert.deepEqual(fixture.requests.filter(({ route }) => route === "POST /api/session"), [
+      { route: "POST /api/session", payload: { location: { directory: workspace }, model, agent: "plan" } }
     ]);
 
     fixture.permissions.push(permission);
@@ -274,8 +325,11 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     assert.equal(fixture.count(`POST ${sessionPath}/agent`), 1);
     const markdown = transcript.locator(".markdown");
     await markdown.locator("strong").getByText("Formatted", { exact: true }).waitFor({ state: "attached" });
-    assert.equal(await markdown.getByRole("link").count(), 1);
-    assert.equal(await markdown.getByRole("link").getAttribute("href"), "https://example.com/");
+    assert.equal(await markdown.getByRole("link").count(), 3);
+    assert.equal(await markdown.getByRole("link").first().getAttribute("href"), "https://example.com/");
+    const sourceLink = markdown.locator('a[href="#"]').filter({ hasText: "src/fixture.ts:12" });
+    await sourceLink.click();
+    await window.locator(".tab[aria-label*='fixture.ts']").waitFor();
     assert.match(await markdown.textContent(), /<img src=/);
     assert.equal(await markdown.locator("img").count(), 0);
     const code = markdown.locator("pre code");
@@ -310,12 +364,14 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
 
     fixture.models[0].name = "Manually refreshed model";
+    await chat.locator("header").getByRole("button", { name: "Refresh", exact: true }).click();
+    await chatModels.getByText("fixture / Manually refreshed model", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 2);
+    assert.equal(await input.inputValue(), "Keep this draft");
+
     await chat.locator("#more-button").click();
     await chat.getByRole("menuitem", { name: "Rename conversation" }).waitFor();
     await chat.getByRole("menuitem", { name: "Delete selected conversation" }).waitFor();
-    await chat.locator("#refresh").click();
-    await chatModels.getByText("fixture / Manually refreshed model", { exact: true }).waitFor({ state: "attached" });
-    assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 2);
 
     await chat.locator("#history-button").click();
     const history = chat.locator("#history-list");
@@ -341,7 +397,11 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await stop.waitFor();
     assert.equal(await input.inputValue(), "Keep this draft");
     assert.deepEqual(fixture.requests.filter(({ route }) => route === `POST ${sessionPath}/prompt`).map(({ payload }) => payload.text),
-      ["Hello from the test window", "Hello from the test window"]);
+      ["Review @src/fixture.ts", "Review @src/fixture.ts"]);
+    assert.deepEqual(
+      fixture.requests.filter(({ route }) => route === `POST ${sessionPath}/prompt`)[1].payload.files,
+      promptRequest.payload.files
+    );
     await transcript.evaluate(node => { node.scrollTop = 0; });
     const jump = chat.getByRole("button", { name: "Jump to latest" });
     await jump.waitFor();
