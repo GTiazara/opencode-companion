@@ -1,4 +1,4 @@
-import type { OpenCodeClient, ModelRef } from "@opencode/client";
+import type { OpenCodeClient, ModelRef, SessionPromptInput } from "@opencode/client";
 import { setTimeout } from "node:timers/promises";
 
 export function supportsOpenCodeVersion(version: string): boolean {
@@ -56,7 +56,9 @@ export class OpenCodeGateway {
   removeSession(sessionID: string) { return this.sdk.session.remove({ sessionID }); }
   renameSession(sessionID: string, title: string) { return this.sdk.session.update({ sessionID, title }); }
   switchAgent(sessionID: string, agent: string) { return this.sdk.session.switchAgent({ sessionID, agent }); }
-  prompt(sessionID: string, text: string) { return this.sdk.session.prompt({ sessionID, text }); }
+  prompt(sessionID: string, text: string, files?: SessionPromptInput["files"]) {
+    return this.sdk.session.prompt(files?.length ? { sessionID, text, files } : { sessionID, text });
+  }
   interrupt(sessionID: string) { return this.sdk.session.interrupt({ sessionID }); }
   switchModel(sessionID: string, model: ModelRef) { return this.sdk.session.switchModel({ sessionID, model }); }
   listPermissions(sessionID: string) { return this.sdk.permission.list({ sessionID }); }

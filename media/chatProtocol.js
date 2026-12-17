@@ -24,7 +24,12 @@
     select: session, delete: session, stop: session, rename: session,
     retry: { ...session, messageID: string }, model: { ...session, modelKey: string },
     agent: { ...session, agentName: string },
-    send: text, copy: text, openLink: { url: string },
+    send: { ...text, attachmentIDs: array(string) },
+    copy: text, openLink: { url: string }, openFile: { path: string, line: Number.isInteger },
+    attachActive: session, searchFiles: { query: string },
+    attachWorkspaceFile: { ...session, path: string },
+    attachDroppedFile: { ...session, name: string, mimeType: string, data: string },
+    removeAttachment: { id: string }, terminalOutput: session,
     permission: { requestID: string, decision: oneOf("once", "reject") }
   };
   const outgoing = {
@@ -34,10 +39,15 @@
     models: { models: array(shape({ id: string, key: string, providerID: string, name: string })) },
     modelSelection: { key: string, label: string },
     agentSelection: { name: string, label: string },
+    fileSuggestions: { query: string, paths: array(string) },
+    attachmentAdded: { id: string, label: string, kind: oneOf("file", "terminal") },
+    attachmentRemoved: { id: string },
+    attachmentsCleared: empty, attachmentFailed: empty,
+    terminalCaptureStarted: empty,
     permissions: { permissions: array(shape({
       id: string, action: string, resources: array(string), message: optional(value => value === null || string(value))
     })) },
-    selected: { ...session, title: string }, deleted: session, renamed: { ...session, title: string },
+    selected: { ...session, title: string, preserveAttachments: optional(boolean) }, deleted: session, renamed: { ...session, title: string },
     messages: { ...session, messages: array(chatMessage), retryID: optional(string) },
     activity: { ...session, id: string, part, append: optional(boolean) },
     execution: { ...session, stopping: boolean, canStop: boolean, execution: optional(shape({

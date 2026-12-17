@@ -24,6 +24,14 @@
   const retry = document.getElementById("retry");
   const jump = document.getElementById("jump");
   const copyStatus = document.getElementById("copy-status");
+  const attachmentsContainer = document.getElementById("attachments");
+  const attachmentStatus = document.getElementById("attachment-status");
+  const contextMenu = document.getElementById("context-menu");
+  const attachActiveButton = document.getElementById("attach-active");
+  const attachFilesButton = document.getElementById("attach-files");
+  const attachTerminalButton = document.getElementById("attach-terminal");
+  const filePicker = document.getElementById("file-picker");
+  const fileSuggestions = document.getElementById("file-suggestions");
   const executionLine = document.getElementById("execution");
   const executionStatus = document.getElementById("execution-status");
   const executionTime = document.getElementById("execution-time");
@@ -59,6 +67,10 @@
   let changingAgent = false;
   let deleting = false;
   let renaming = false;
+  const attachments = new Map();
+  let pendingAttachments = 0;
+  let fileMention;
+  let searchTimer;
   let retryID;
   let followLatest = true;
 
@@ -107,7 +119,7 @@
   function syncControls() {
     const busy = isBusy();
     submit.hidden = running();
-    submit.disabled = busy || running() || stopping;
+    submit.disabled = busy || pendingAttachments > 0 || running() || stopping;
     stop.hidden = !running();
     stop.disabled = stopping || !canStop || deleting;
     retry.hidden = !retryID || running();
@@ -117,6 +129,9 @@
     deleteButton.disabled = busy || !selected;
     for (const button of historyDeleteButtons) button.disabled = busy;
     renameButton.disabled = busy || !selected;
+    attachActiveButton.disabled = busy;
+    attachFilesButton.disabled = busy;
+    attachTerminalButton.disabled = busy;
     models.disabled = busy || !modelsReady || modelList.length === 0;
     const agentDisabled = busy || running() || stopping || !agentsReady || agentListData.length === 0;
     agentPicker.setAttribute("aria-disabled", String(agentDisabled));
@@ -233,6 +248,99 @@
     vscode.postMessage(message);
   }
 
+  function renderAttachments() {
+    attachmentsContainer.replaceChildren();
+    for (const [id, label] of attachments) {
+      const chip = document.createElement("span");
+      chip.className = "attachment-chip";
+      const name = document.createElement("span");
+      name.textContent = label;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.title = text.removeAttachment.replace("{0}", () => label);
+      remove.setAttribute("aria-label", remove.title);
+      remove.addEventListener("click", () => {
+        attachments.delete(id);
+        renderAttachments();
+        syncControls();
+        send({ type: "removeAttachment", id });
+      });
+      chip.append(name, remove);
+      attachmentsContainer.append(chip);
+    }
+  }
+
+  function requestAttachment(message) {
+    pendingAttachments++;
+    syncControls();
+    send(message);
+  }
+
+  function activeMention() {
+    const cursor = input.selectionStart;
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(input.value.slice(0, cursor));
+    if (!match || !match[1]) return;
+    return {
+      query: match[1],
+      start: cursor - match[1].length - 1,
+      end: cursor
+    };
+  }
+
+  function dismissFileSuggestions() {
+    clearTimeout(searchTimer);
+    fileMention = undefined;
+    fileSuggestions.hidden = true;
+  }
+
+  function updateFileSuggestions() {
+    dismissFileSuggestions();
+    const mention = activeMention();
+    if (!mention) return;
+    for (const menu of menus) menu.open = false;
+    fileMention = mention;
+    searchTimer = setTimeout(() => send({ type: "searchFiles", query: mention.query }), 160);
+  }
+
+  function chooseWorkspaceFile(path) {
+    if (!fileMention) return;
+    const { start, end } = fileMention;
+    input.setRangeText(`@${path} `, start, end, "end");
+    input.focus();
+    dismissFileSuggestions();
+    requestAttachment({ type: "attachWorkspaceFile", sessionID: selected, path });
+  }
+
+  function encodeFile(file) {
+    if (file.size > 1000000) {
+      error.textContent = text.droppedFileTooLarge;
+      return;
+    }
+    const sessionID = selected;
+    pendingAttachments++;
+    syncControls();
+    void file.arrayBuffer().then(buffer => {
+      const bytes = new Uint8Array(buffer);
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      }
+      const data = btoa(binary);
+      send({
+        type: "attachDroppedFile",
+        sessionID,
+        name: file.name,
+        mimeType: file.type || "application/octet-stream",
+        data
+      });
+    }).catch(() => {
+      pendingAttachments = Math.max(0, pendingAttachments - 1);
+      error.textContent = text.droppedFileReadFailed;
+      syncControls();
+    });
+  }
+
   function bubble(role) {
     const article = document.createElement("article");
     article.className = `message message-${role}`;
@@ -264,7 +372,9 @@
     if (!part.complete) return pre(part.text);
     const previous = cache.get(key);
     if (previous?.text === part.text) return previous.node;
-    const node = globalThis.renderChatMarkdown(part.text, copyButton, url => send({ type: "openLink", url }));
+    const node = globalThis.renderChatMarkdown(part.text, copyButton,
+      url => send({ type: "openLink", url }),
+      (path, line) => send({ type: "openFile", path, line }));
     cache.set(key, { text: part.text, node });
     return node;
   }
@@ -420,6 +530,47 @@
     syncControls();
     send({ type: "rename", sessionID: selected });
   });
+  const menus = [historyMenu, moreMenu, agentMenu, contextMenu];
+  for (const menu of menus) {
+    menu.addEventListener("toggle", () => {
+      if (menu.open) dismissFileSuggestions();
+    });
+  }
+  attachActiveButton.addEventListener("click", () => {
+    contextMenu.open = false;
+    requestAttachment({ type: "attachActive", sessionID: selected });
+  });
+  attachFilesButton.addEventListener("click", () => {
+    contextMenu.open = false;
+    filePicker.click();
+  });
+  attachTerminalButton.addEventListener("click", () => {
+    contextMenu.open = false;
+    attachmentStatus.textContent = text.waitingTerminal;
+    attachmentStatus.hidden = false;
+    requestAttachment({ type: "terminalOutput", sessionID: selected });
+  });
+  filePicker.addEventListener("change", () => {
+    for (const file of filePicker.files ?? []) encodeFile(file);
+    filePicker.value = "";
+  });
+  input.addEventListener("input", updateFileSuggestions);
+  input.addEventListener("click", updateFileSuggestions);
+  window.addEventListener("dragover", event => {
+    if (event.dataTransfer?.types?.includes("Files")) {
+      event.preventDefault();
+      form.classList.add("drop-target");
+    }
+  });
+  window.addEventListener("dragleave", event => {
+    if (!event.relatedTarget || !document.body.contains(event.relatedTarget)) form.classList.remove("drop-target");
+  });
+  window.addEventListener("drop", event => {
+    form.classList.remove("drop-target");
+    if (!event.dataTransfer?.files?.length) return;
+    event.preventDefault();
+    for (const file of event.dataTransfer.files) encodeFile(file);
+  });
   models.addEventListener("change", () => {
     if (!models.value || models.value === selectedModel) {
       models.value = selectedModel;
@@ -436,7 +587,7 @@
       followLatest = true;
       updateScroll(0);
       syncControls();
-      send({ type: "send", text: input.value });
+      send({ type: "send", text: input.value, attachmentIDs: Array.from(attachments.keys()) });
     }
   });
   input.addEventListener("keydown", event => {
@@ -447,11 +598,15 @@
   });
   window.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.isComposing || event.repeat) return;
-    const menu = [historyMenu, moreMenu, agentMenu].find(item => item.open);
+    const menu = menus.find(item => item.open);
     if (menu) {
       event.preventDefault();
       menu.open = false;
       menu.querySelector("summary")?.focus();
+    } else if (!fileSuggestions.hidden) {
+      event.preventDefault();
+      dismissFileSuggestions();
+      input.focus();
     } else if (running() && !stop.disabled) {
       stop.click();
       event.preventDefault();
@@ -498,6 +653,12 @@
       selected = message.sessionID;
       vscode.setState({ sessionID: selected });
       conversationTitle.textContent = message.title;
+      if (!message.preserveAttachments) {
+        attachments.clear();
+        pendingAttachments = 0;
+        attachmentStatus.hidden = true;
+        renderAttachments();
+      }
       clearConversation();
       renderAgents();
     } else if (message.type === "deleted") {
@@ -553,8 +714,52 @@
       if (selected === message.sessionID) {
         retryID = undefined;
         if (!message.retry && input.value.trim() === message.text) input.value = "";
+        if (!message.retry) {
+          attachments.clear();
+          renderAttachments();
+        }
       }
       syncControls();
+    } else if (message.type === "fileSuggestions" && fileMention?.query === message.query && !menus.some(menu => menu.open)) {
+      fileSuggestions.replaceChildren();
+      if (!message.paths.length) {
+        const empty = document.createElement("div");
+        empty.className = "menu-empty";
+        empty.textContent = text.noFilesFound;
+        fileSuggestions.append(empty);
+      } else {
+        for (const path of message.paths) {
+          const option = document.createElement("button");
+          option.type = "button";
+          option.className = "menu-item";
+          option.setAttribute("role", "option");
+          option.textContent = path;
+          option.addEventListener("click", () => chooseWorkspaceFile(path));
+          fileSuggestions.append(option);
+        }
+      }
+      fileSuggestions.hidden = false;
+    } else if (message.type === "attachmentAdded") {
+      attachments.set(message.id, message.label);
+      pendingAttachments = Math.max(0, pendingAttachments - 1);
+      attachmentStatus.hidden = true;
+      renderAttachments();
+      syncControls();
+    } else if (message.type === "attachmentRemoved") {
+      attachments.delete(message.id);
+      renderAttachments();
+      syncControls();
+    } else if (message.type === "attachmentsCleared") {
+      attachments.clear();
+      renderAttachments();
+      syncControls();
+    } else if (message.type === "attachmentFailed") {
+      pendingAttachments = Math.max(0, pendingAttachments - 1);
+      attachmentStatus.hidden = true;
+      syncControls();
+    } else if (message.type === "terminalCaptureStarted") {
+      attachmentStatus.textContent = text.waitingTerminal;
+      attachmentStatus.hidden = false;
     } else if (message.type === "sendFailed") {
       sending = false;
       syncControls();

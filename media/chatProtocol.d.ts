@@ -19,8 +19,15 @@ export type Incoming =
   | ({ type: "retry"; messageID: string } & Session)
   | ({ type: "model"; modelKey: string } & Session)
   | ({ type: "agent"; agentName: string } & Session)
-  | { type: "send" | "copy"; text: string }
+  | { type: "send"; text: string; attachmentIDs: string[] }
+  | { type: "copy"; text: string }
   | { type: "openLink"; url: string }
+  | { type: "openFile"; path: string; line: number }
+  | ({ type: "attachActive" | "terminalOutput" } & Session)
+  | { type: "searchFiles"; query: string }
+  | ({ type: "attachWorkspaceFile"; path: string } & Session)
+  | ({ type: "attachDroppedFile"; name: string; mimeType: string; data: string } & Session)
+  | { type: "removeAttachment"; id: string }
   | { type: "permission"; requestID: string; decision: "once" | "reject" };
 
 export type Outgoing =
@@ -30,8 +37,12 @@ export type Outgoing =
   | { type: "models"; models: { key: string; name: string; id: string; providerID: string }[] }
   | { type: "modelSelection"; key: string; label: string }
   | { type: "agentSelection"; name: string; label: string }
+  | { type: "fileSuggestions"; query: string; paths: string[] }
+  | { type: "attachmentAdded"; id: string; label: string; kind: "file" | "terminal" }
+  | { type: "attachmentRemoved"; id: string }
+  | { type: "attachmentsCleared" | "attachmentFailed" | "terminalCaptureStarted" }
   | { type: "permissions"; permissions: { id: string; action: string; resources: string[]; message?: string | null }[] }
-  | ({ type: "selected"; title: string } & Session)
+  | ({ type: "selected"; title: string; preserveAttachments?: boolean } & Session)
   | ({ type: "deleted" } & Session)
   | ({ type: "renamed"; title: string } & Session)
   | ({ type: "messages"; messages: ChatMessage[]; retryID?: string } & Session)

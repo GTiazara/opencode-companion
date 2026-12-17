@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- Attach the active file or selection, workspace files via `@` mentions, and dropped files to a prompt.
+- Capture the next command's output from the active integrated terminal on request.
+- Open workspace file and line references from assistant responses.
+- Preserve attached files when retrying the last request.
+- Keep the context menu above the composer and prevent it from overlapping `@` suggestions.
+- Restore the one-click refresh icon in the chat header.
+
 ## 0.5.0
 
 - Add a compact conversation header with a history picker and a conversation actions menu.

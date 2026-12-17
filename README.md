@@ -66,8 +66,9 @@ Never share your keys in the chat.
    Select the model in the composer as well.
 4. Use **History** to find conversations. Each row has a trash button that
    deletes the conversation after confirmation without opening it. The **⋯**
-   menu lets you rename, refresh or delete the selected conversation. The **+**
-   button starts a new conversation. Only one menu can be open at a time.
+   menu lets you rename or delete the selected conversation. The **↻** button
+   refreshes conversations and models; **+** starts a new conversation.
+   Only one menu can be open at a time.
    Enter sends; Shift+Enter adds a line; Escape closes the open menu or stops
    the current response.
 
@@ -82,6 +83,18 @@ Scroll up to read without being pulled back down; **Jump to latest** resumes
 following. **Retry last request** sends the last text prompt again in the
 same conversation without replacing the previous answer or clearing your draft.
 
+Use **Add context** to attach the active file or editor selection, or choose
+files from disk. You can also drop files on the panel or type `@` followed by a
+name to select a workspace file. Each attachment appears as a removable chip.
+The limit is eight items and 1 MB per dropped file.
+
+To attach terminal output, choose **Attach terminal output**, then run a
+command in the active integrated terminal. This one-shot capture requires shell
+integration and includes only the next command's output (up to 20,000
+characters, with a 60-second timeout). Relative source references such as
+`src/app.ts:12` in responses are clickable and open the file at that line within
+the selected workspace.
+
 Deletion is permanent in OpenCode: it also deletes child conversations and
 interrupts any ongoing execution. It does not undo file changes already made.
 
@@ -94,6 +107,9 @@ English otherwise.
 The extension communicates with the local OpenCode service. Depending on your
 OpenCode configuration and model provider, your messages and project content may
 be sent to that provider. Review the provider's terms before use.
+Attached files and terminal output are included in the prompt sent to the
+selected model. Terminal capture starts only after you request it and does not
+read previous commands.
 
 OpenCode may read and modify files or execute commands according to its
 configuration and granted permissions. Review each permission request before
@@ -102,10 +118,12 @@ approving it.
 ## Limitations
 
 - The 100 most recent root conversations for the folder are listed.
-- Attachments, model variants, interactive forms and detailed tool displays are
-  not yet supported.
-- Responses are shown as plain text. A listed model may require provider
-  authentication.
+- Attachments are limited to eight items and 1 MB per dropped file.
+- Terminal capture requires shell integration and can only attach output from
+  a command started after capture is requested.
+- Model variants and interactive forms are not yet supported.
+- Completed responses render safe Markdown with highlighting for supported
+  code languages. A listed model may require provider authentication.
 
 ## Development and local package
 
@@ -115,6 +133,8 @@ the [OpenCode gateway](src/openCodeGateway.ts) handles SDK calls and reconnectio
 and the [template](src/chatWebview.ts) owns webview assets and CSP. Both sides
 validate incoming [protocol messages](media/chatProtocol.js). The
 [transcript merge](media/transcriptState.js) runs independently of the DOM.
+The [workspace context](src/workspaceContext.ts) and
+[one-shot terminal capture](src/terminalOutput.ts) isolate IDE APIs.
 
 With Node.js 22 or newer:
 
