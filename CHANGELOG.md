@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0
+
+- Fix file and Explorer/tab drag-and-drop into the chat composer across arbitrary extensions and MIME types, and clarify the Shift-drag hint.
+- Inspect changed files and line counts per response, and open OpenCode diff excerpts in the editor's native diff view.
+- Undo the latest turn's file changes and restore them with confirmation when OpenCode provides a snapshot.
+- Show an extension update icon when the editor's gallery has a newer stable release.
+- Fix file drops from the system file manager being intercepted by the editor.
+- Add a native Explorer drop target that opens the chat with removable `@file` chips.
+- Highlight the chat input before dropping a file and show when it is ready to attach.
+
 ## 0.6.0
 
 - Attach the active file or selection, workspace files via `@` mentions, and dropped files to a prompt.

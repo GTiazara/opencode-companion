@@ -44,6 +44,10 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     newConversation: vscode.l10n.t("New conversation"),
     refresh: vscode.l10n.t("Refresh conversations and models"),
     refreshShort: vscode.l10n.t("Refresh"),
+    responseChanges: vscode.l10n.t("Changed files"),
+    noResponseChanges: vscode.l10n.t("No changed files for this response."),
+    undoChanges: vscode.l10n.t("Undo last turn's changes"),
+    restoreChanges: vscode.l10n.t("Restore last turn's changes"),
     deleteConversation: vscode.l10n.t("Delete selected conversation"),
     deleteFromHistory: vscode.l10n.t("Delete conversation: {0}", "{0}"),
     history: vscode.l10n.t("Conversation history"),
@@ -74,9 +78,10 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     removeAttachment: vscode.l10n.t("Remove attachment: {0}", "{0}"),
     fileSearch: vscode.l10n.t("Search workspace files"),
     noFilesFound: vscode.l10n.t("No matching workspace files."),
-    dropFiles: vscode.l10n.t("Drop files here to attach"),
+    dropFiles: vscode.l10n.t("Hold Shift and drop files here"),
+    releaseFiles: vscode.l10n.t("Release to attach"),
     waitingTerminal: vscode.l10n.t("Run a command in the active terminal to capture its output."),
-    droppedFileTooLarge: vscode.l10n.t("Dropped files must be smaller than 1 MB."),
+    droppedFileTooLarge: vscode.l10n.t("Dropped files must be non-empty and no larger than 1 MB."),
     droppedFileReadFailed: vscode.l10n.t("Could not read the dropped file."),
     sendHint: vscode.l10n.t("Enter to send"),
     newlineHint: vscode.l10n.t("Shift + Enter for a new line"),
@@ -136,6 +141,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <div id="error" role="alert"></div><section id="permissions" aria-label="${escapeHtml(text.permissions)}"></section>
     <main id="messages" aria-live="polite" tabindex="-1"></main>
     <button id="jump" class="transcript-button" type="button" hidden>${escapeHtml(text.jump)}</button>
+    <button id="turn-change" class="transcript-button" type="button" hidden></button>
     <div id="copy-status" class="screen-reader-only" role="status"></div>
     <div id="execution" class="execution-line" hidden><span id="execution-status" role="status"></span> <span id="execution-time"></span></div>
     <div id="welcome" class="welcome"><div class="welcome-icon" aria-hidden="true">&lt;/&gt;</div><strong>${escapeHtml(text.welcome)}</strong>
@@ -148,7 +154,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <button id="attach-files" type="button" class="menu-item" role="menuitem">${escapeHtml(text.addFiles)}</button>
     <button id="attach-terminal" type="button" class="menu-item" role="menuitem">${escapeHtml(text.addTerminal)}</button>
     </div></details><input id="file-picker" type="file" multiple hidden>
-    <span class="attachment-hint">${escapeHtml(text.dropFiles)}</span>
+    <span class="attachment-hint"><span class="idle-drop-hint">${escapeHtml(text.dropFiles)}</span><span class="drop-hint">${escapeHtml(text.releaseFiles)}</span></span>
     </div>
     <div id="attachments" class="attachments" aria-label="${escapeHtml(text.addContext)}"></div>
     <div id="attachment-status" class="attachment-status" role="status" hidden></div>

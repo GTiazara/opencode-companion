@@ -1,5 +1,7 @@
 {
   "extension.description": "Chat OpenCode pour VS Code et VSCodium",
+  "view.explorerDrop": "Contexte OpenCode",
   "command.open": "OpenCode Prompt GUI: ouvrir le chat",
-  "command.chooseFolder": "OpenCode Prompt GUI: choisir le dossier"
+  "command.chooseFolder": "OpenCode Prompt GUI: choisir le dossier",
+  "command.showUpdate": "OpenCode Prompt GUI : mise à jour de l’extension disponible"
 }

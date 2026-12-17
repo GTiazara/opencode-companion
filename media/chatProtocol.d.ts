@@ -11,6 +11,7 @@ export type Execution = {
 };
 type Session = { sessionID: string };
 export type Agent = { name: string; label: string; description?: string };
+export type ChangedFile = { path: string; additions: number; deletions: number; textDiff: boolean };
 
 export type Incoming =
   | { type: "ready"; sessionID?: string }
@@ -24,9 +25,13 @@ export type Incoming =
   | { type: "openLink"; url: string }
   | { type: "openFile"; path: string; line: number }
   | ({ type: "attachActive" | "terminalOutput" } & Session)
+  | ({ type: "responseChanges"; messageID: string } & Session)
+  | ({ type: "openChange"; messageID: string; path: string } & Session)
+  | ({ type: "changeTurn"; messageID: string; action: "undo" | "restore" } & Session)
   | { type: "searchFiles"; query: string }
   | ({ type: "attachWorkspaceFile"; path: string } & Session)
   | ({ type: "attachDroppedFile"; name: string; mimeType: string; data: string } & Session)
+  | ({ type: "attachDroppedUris"; uris: string[] } & Session)
   | { type: "removeAttachment"; id: string }
   | { type: "permission"; requestID: string; decision: "once" | "reject" };
 
@@ -38,14 +43,17 @@ export type Outgoing =
   | { type: "modelSelection"; key: string; label: string }
   | { type: "agentSelection"; name: string; label: string }
   | { type: "fileSuggestions"; query: string; paths: string[] }
-  | { type: "attachmentAdded"; id: string; label: string; kind: "file" | "terminal" }
+  | { type: "attachmentAdded"; id: string; label: string; kind: "file" | "terminal"; source?: "explorer" }
   | { type: "attachmentRemoved"; id: string }
   | { type: "attachmentsCleared" | "attachmentFailed" | "terminalCaptureStarted" }
   | { type: "permissions"; permissions: { id: string; action: string; resources: string[]; message?: string | null }[] }
   | ({ type: "selected"; title: string; preserveAttachments?: boolean } & Session)
   | ({ type: "deleted" } & Session)
   | ({ type: "renamed"; title: string } & Session)
-  | ({ type: "messages"; messages: ChatMessage[]; retryID?: string } & Session)
+  | ({ type: "messages"; messages: ChatMessage[]; retryID?: string; changeIDs?: string[];
+      turnChange?: { messageID: string; action: "undo" | "restore" } } & Session)
+  | ({ type: "responseChanges"; messageID: string; files: ChangedFile[] } & Session)
+  | ({ type: "turnChangeFinished" } & Session)
   | ({ type: "activity"; id: string; part: Part; append?: boolean } & Session)
   | ({ type: "execution"; execution?: Execution; stopping: boolean; canStop: boolean } & Session)
   | ({ type: "sent"; text: string; retry: boolean } & Session)

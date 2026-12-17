@@ -10,6 +10,8 @@ test("commands require the fields of their own variant", () => {
   assert.equal(isIncoming({ type: "send", text: "Hello" }), false);
   assert.ok(isIncoming({ type: "attachActive", sessionID: "" }));
   assert.equal(isIncoming({ type: "attachDroppedFile", sessionID: "", name: "x.txt", mimeType: "text/plain" }), false);
+  assert.ok(isIncoming({ type: "attachDroppedUris", sessionID: "", uris: ["file:///workspace/a.py"] }));
+  assert.equal(isIncoming({ type: "attachDroppedUris", sessionID: "", uris: "file:///workspace/a.py" }), false);
   assert.ok(isIncoming({ type: "openFile", path: "src/app.ts", line: 12 }));
   assert.equal(isIncoming({ type: "openFile", path: "../outside.ts", line: "12" }), false);
   assert.ok(isIncoming({ type: "agent", sessionID: "s1", agentName: "plan" }));

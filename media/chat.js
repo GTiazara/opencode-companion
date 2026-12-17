@@ -22,6 +22,7 @@
   const submit = document.getElementById("submit");
   const stop = document.getElementById("stop");
   const retry = document.getElementById("retry");
+  const turnChangeButton = document.getElementById("turn-change");
   const jump = document.getElementById("jump");
   const copyStatus = document.getElementById("copy-status");
   const attachmentsContainer = document.getElementById("attachments");
@@ -72,6 +73,10 @@
   let fileMention;
   let searchTimer;
   let retryID;
+  let turnChange;
+  let changingTurn = false;
+  let changeIDs = new Set();
+  const loadedChanges = new Set();
   let followLatest = true;
 
   function updateScroll(top) {
@@ -94,7 +99,7 @@
   }
 
   function isBusy() {
-    return sending || changingModel || changingAgent || deleting || renaming;
+    return sending || changingModel || changingAgent || deleting || renaming || changingTurn;
   }
 
   function duration(ms) {
@@ -124,6 +129,9 @@
     stop.disabled = stopping || !canStop || deleting;
     retry.hidden = !retryID || running();
     retry.disabled = submit.disabled;
+    turnChangeButton.hidden = !turnChange || running();
+    turnChangeButton.disabled = busy || stopping;
+    turnChangeButton.textContent = turnChange?.action === "undo" ? text.undoChanges : text.restoreChanges;
     newButton.disabled = busy;
     refreshButton.disabled = busy;
     deleteButton.disabled = busy || !selected;
@@ -313,11 +321,12 @@
   }
 
   function encodeFile(file) {
-    if (file.size > 1000000) {
+    if (!file.size || file.size > 1000000) {
       error.textContent = text.droppedFileTooLarge;
       return;
     }
     const sessionID = selected;
+    const mimeType = (file.type || "").split(";")[0].trim() || "application/octet-stream";
     pendingAttachments++;
     syncControls();
     void file.arrayBuffer().then(buffer => {
@@ -331,7 +340,7 @@
         type: "attachDroppedFile",
         sessionID,
         name: file.name,
-        mimeType: file.type || "application/octet-stream",
+        mimeType,
         data
       });
     }).catch(() => {
@@ -430,6 +439,23 @@
       nodes.push(time);
     }
     if (answer.length) nodes.push(copyButton(answer.join("\n")));
+    if (changeIDs.has(item.id)) {
+      if (!view.changes) {
+        const details = document.createElement("details");
+        details.className = "activity";
+        const label = document.createElement("summary");
+        label.textContent = text.responseChanges;
+        const list = document.createElement("div");
+        details.append(label, list);
+        details.addEventListener("toggle", () => {
+          if (details.isConnected && details.open && !loadedChanges.has(item.id)) {
+            send({ type: "responseChanges", sessionID: selected, messageID: item.id });
+          }
+        });
+        view.changes = { details, list };
+      }
+      nodes.push(view.changes.details);
+    }
     view.article.replaceChildren(view.label, ...nodes);
     return view.article;
   }
@@ -438,7 +464,10 @@
     const top = messages.scrollTop;
     transcript = mergeSnapshot(transcript, items);
     for (const id of views.keys()) {
-      if (!transcript.has(id)) views.delete(id);
+      if (!transcript.has(id)) {
+        views.delete(id);
+        loadedChanges.delete(id);
+      }
     }
     dirty.clear();
     messages.replaceChildren(...Array.from(transcript.values(), renderItem));
@@ -468,6 +497,10 @@
   }
 
   function clearConversation() {
+    loadedChanges.clear();
+    changeIDs.clear();
+    turnChange = undefined;
+    changingTurn = false;
     transcript.clear();
     views.clear();
     dirty.clear();
@@ -483,6 +516,13 @@
     updateEmptyState();
     updateScroll(0);
   }
+
+  turnChangeButton.addEventListener("click", () => {
+    if (!turnChange || turnChangeButton.disabled) return;
+    changingTurn = true;
+    syncControls();
+    send({ type: "changeTurn", sessionID: selected, ...turnChange });
+  });
 
   retry.addEventListener("click", () => {
     if (!retryID || retry.disabled) return;
@@ -556,21 +596,112 @@
   });
   input.addEventListener("input", updateFileSuggestions);
   input.addEventListener("click", updateFileSuggestions);
-  window.addEventListener("dragover", event => {
-    if (event.dataTransfer?.types?.includes("Files")) {
-      event.preventDefault();
-      form.classList.add("drop-target");
-    }
-  });
-  window.addEventListener("dragleave", event => {
-    if (!event.relatedTarget || !document.body.contains(event.relatedTarget)) form.classList.remove("drop-target");
-  });
-  window.addEventListener("drop", event => {
+  function clearFileDrag() {
     form.classList.remove("drop-target");
-    if (!event.dataTransfer?.files?.length) return;
+  }
+
+  function hasTransferType(transfer, type) {
+    return Array.from(transfer?.types ?? []).includes(type);
+  }
+
+  function isFileDrag(transfer) {
+    if (!transfer) return false;
+    return hasTransferType(transfer, "Files") ||
+      hasTransferType(transfer, "resourceurls") ||
+      hasTransferType(transfer, "codefiles") ||
+      hasTransferType(transfer, "text/uri-list") ||
+      hasTransferType(transfer, "application/vnd.code.tree.explorer") ||
+      Array.from(transfer.items ?? []).some(item => item.kind === "file");
+  }
+
+  function droppedFiles(transfer) {
+    if (transfer?.files?.length) return Array.from(transfer.files);
+    return Array.from(transfer?.items ?? [])
+      .filter(item => item.kind === "file")
+      .map(item => item.getAsFile?.())
+      .filter(Boolean);
+  }
+
+  function droppedUris(transfer) {
+    const uris = [];
+    const seen = new Set();
+    const add = value => {
+      if (typeof value !== "string") return;
+      const trimmed = value.trim();
+      if (!trimmed || !/^file:/i.test(trimmed) || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      uris.push(trimmed);
+    };
+    try {
+      const resources = transfer.getData?.("resourceurls");
+      if (resources) {
+        const parsed = JSON.parse(resources);
+        if (Array.isArray(parsed)) parsed.forEach(add);
+      }
+    } catch {}
+    try {
+      const uriList = transfer.getData?.("text/uri-list");
+      if (uriList) {
+        for (const line of uriList.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed && !trimmed.startsWith("#")) add(trimmed);
+        }
+      }
+    } catch {}
+    return uris;
+  }
+
+  function selectDropEffect(transfer) {
+    const allowed = transfer.effectAllowed;
+    if (!allowed || allowed === "all" || allowed === "uninitialized" || /copy/i.test(allowed)) {
+      transfer.dropEffect = "copy";
+    } else if (/move/i.test(allowed)) {
+      transfer.dropEffect = "move";
+    } else if (/link/i.test(allowed)) {
+      transfer.dropEffect = "link";
+    }
+  }
+
+  function acceptFileDrag(event) {
+    const transfer = event.dataTransfer;
+    if (!isFileDrag(transfer)) {
+      clearFileDrag();
+      return;
+    }
     event.preventDefault();
-    for (const file of event.dataTransfer.files) encodeFile(file);
-  });
+    // VS Code also listens on window and may redirect the drag to the workbench.
+    event.stopImmediatePropagation();
+    selectDropEffect(transfer);
+    form.classList.add("drop-target");
+  }
+  window.addEventListener("dragenter", acceptFileDrag, true);
+  window.addEventListener("dragover", acceptFileDrag, true);
+  window.addEventListener("dragleave", event => {
+    if (!event.relatedTarget || !document.body.contains(event.relatedTarget)) clearFileDrag();
+  }, true);
+  window.addEventListener("dragend", clearFileDrag, true);
+  window.addEventListener("drop", event => {
+    clearFileDrag();
+    const transfer = event.dataTransfer;
+    if (!transfer) return;
+    const files = droppedFiles(transfer);
+    if (files.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      for (const file of files) encodeFile(file);
+      return;
+    }
+    const uris = droppedUris(transfer);
+    if (uris.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      for (const uri of uris) requestAttachment({ type: "attachDroppedUris", sessionID: selected, uris: [uri] });
+    } else if (isFileDrag(transfer)) {
+      event.preventDefault();
+      event.stopPropagation();
+      error.textContent = text.droppedFileReadFailed;
+    }
+  }, true);
   models.addEventListener("change", () => {
     if (!models.value || models.value === selectedModel) {
       models.value = selectedModel;
@@ -683,8 +814,29 @@
       syncControls();
     } else if (message.type === "messages" && message.sessionID === selected) {
       retryID = message.retryID;
+      changeIDs = new Set(message.changeIDs);
+      turnChange = message.turnChange;
       updateTranscript(message.messages);
       syncControls();
+    } else if (message.type === "turnChangeFinished" && message.sessionID === selected) {
+      changingTurn = false;
+      syncControls();
+    } else if (message.type === "responseChanges" && message.sessionID === selected && changeIDs.has(message.messageID)) {
+      const list = views.get(message.messageID)?.changes?.list;
+      if (!list) return;
+      loadedChanges.add(message.messageID);
+      list.replaceChildren();
+      if (!message.files.length) list.textContent = text.noResponseChanges;
+      for (const file of message.files) {
+        const row = document.createElement(file.textDiff ? "button" : "div");
+        row.textContent = `${file.path} (+${file.additions} / −${file.deletions})`;
+        row.className = "menu-item";
+        if (file.textDiff) {
+          row.type = "button";
+          row.addEventListener("click", () => send({ type: "openChange", sessionID: selected, messageID: message.messageID, path: file.path }));
+        }
+        list.append(row);
+      }
     } else if (message.type === "activity" && message.sessionID === selected) {
       updateActivity(message);
     } else if (message.type === "execution" && message.sessionID === selected) {
@@ -741,8 +893,10 @@
       fileSuggestions.hidden = false;
     } else if (message.type === "attachmentAdded") {
       attachments.set(message.id, message.label);
-      pendingAttachments = Math.max(0, pendingAttachments - 1);
-      attachmentStatus.hidden = true;
+      if (message.source !== "explorer") {
+        pendingAttachments = Math.max(0, pendingAttachments - 1);
+        attachmentStatus.hidden = true;
+      }
       renderAttachments();
       syncControls();
     } else if (message.type === "attachmentRemoved") {

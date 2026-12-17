@@ -25,10 +25,11 @@ export function toChatMessages(messages: SessionMessageInfo[]): ChatMessage[] {
   return messages.flatMap((message): ChatMessage[] => {
     if (message.type === "user") return [{ id: message.id, role: "user", text: message.text }];
     if (message.type !== "assistant") return [];
-    const parts = message.content.map((part, ordinal): Part => {
+    const ordinals = { text: 0, reasoning: 0 };
+    const parts = message.content.map((part): Part => {
       if (part.type !== "tool") {
         return {
-          type: part.type, ordinal, text: part.text,
+          type: part.type, ordinal: ordinals[part.type]++, text: part.text,
           complete: (part.type === "reasoning" && part.time?.completed != null) || message.time?.completed != null
         };
       }
