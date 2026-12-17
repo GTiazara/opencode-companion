@@ -44,7 +44,7 @@ function setup(locale = "en") {
     "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
     "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop",
     "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
-    "welcome", "jump", "retry", "copy-status", "attachments", "attachment-status",
+    "welcome", "jump", "retry", "turn-change", "copy-status", "attachments", "attachment-status",
     "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
   elements["history-delete-icon"].content = { cloneNode: () => new Element() };
@@ -218,6 +218,20 @@ test("workspace mentions become removable attachments included with the prompt",
   assert.deepEqual(Array.from(posted.at(-1).attachmentIDs), ["file-1"]);
   receive({ type: "sent", sessionID: "s1", text: "Inspect @src/app.ts ", retry: false });
   assert.equal(elements.attachments.children.length, 0);
+});
+
+test("Explorer drops keep the draft and do not finish an in-flight chat attachment", () => {
+  const { elements, receive } = setup();
+  elements.input.value = "Keep this draft";
+  elements["attach-active"].click();
+
+  receive({ type: "attachmentAdded", id: "drop", label: "@notes.txt", kind: "file", source: "explorer" });
+  assert.equal(elements.attachments.children[0].children[0].textContent, "@notes.txt");
+  assert.equal(elements.input.value, "Keep this draft");
+  assert.equal(elements.submit.disabled, true);
+
+  receive({ type: "attachmentAdded", id: "active", label: "src/app.ts", kind: "file" });
+  assert.equal(elements.submit.disabled, false);
 });
 
 test("permission actions carry the requested decision without interpreting resources as HTML", () => {

@@ -22,6 +22,7 @@
   const submit = document.getElementById("submit");
   const stop = document.getElementById("stop");
   const retry = document.getElementById("retry");
+  const turnChangeButton = document.getElementById("turn-change");
   const jump = document.getElementById("jump");
   const copyStatus = document.getElementById("copy-status");
   const attachmentsContainer = document.getElementById("attachments");
@@ -72,6 +73,10 @@
   let fileMention;
   let searchTimer;
   let retryID;
+  let turnChange;
+  let changingTurn = false;
+  let changeIDs = new Set();
+  const loadedChanges = new Set();
   let followLatest = true;
 
   function updateScroll(top) {
@@ -94,7 +99,7 @@
   }
 
   function isBusy() {
-    return sending || changingModel || changingAgent || deleting || renaming;
+    return sending || changingModel || changingAgent || deleting || renaming || changingTurn;
   }
 
   function duration(ms) {
@@ -124,6 +129,9 @@
     stop.disabled = stopping || !canStop || deleting;
     retry.hidden = !retryID || running();
     retry.disabled = submit.disabled;
+    turnChangeButton.hidden = !turnChange || running();
+    turnChangeButton.disabled = busy || stopping;
+    turnChangeButton.textContent = turnChange?.action === "undo" ? text.undoChanges : text.restoreChanges;
     newButton.disabled = busy;
     refreshButton.disabled = busy;
     deleteButton.disabled = busy || !selected;
@@ -430,6 +438,23 @@
       nodes.push(time);
     }
     if (answer.length) nodes.push(copyButton(answer.join("\n")));
+    if (changeIDs.has(item.id)) {
+      if (!view.changes) {
+        const details = document.createElement("details");
+        details.className = "activity";
+        const label = document.createElement("summary");
+        label.textContent = text.responseChanges;
+        const list = document.createElement("div");
+        details.append(label, list);
+        details.addEventListener("toggle", () => {
+          if (details.isConnected && details.open && !loadedChanges.has(item.id)) {
+            send({ type: "responseChanges", sessionID: selected, messageID: item.id });
+          }
+        });
+        view.changes = { details, list };
+      }
+      nodes.push(view.changes.details);
+    }
     view.article.replaceChildren(view.label, ...nodes);
     return view.article;
   }
@@ -438,7 +463,10 @@
     const top = messages.scrollTop;
     transcript = mergeSnapshot(transcript, items);
     for (const id of views.keys()) {
-      if (!transcript.has(id)) views.delete(id);
+      if (!transcript.has(id)) {
+        views.delete(id);
+        loadedChanges.delete(id);
+      }
     }
     dirty.clear();
     messages.replaceChildren(...Array.from(transcript.values(), renderItem));
@@ -468,6 +496,10 @@
   }
 
   function clearConversation() {
+    loadedChanges.clear();
+    changeIDs.clear();
+    turnChange = undefined;
+    changingTurn = false;
     transcript.clear();
     views.clear();
     dirty.clear();
@@ -483,6 +515,13 @@
     updateEmptyState();
     updateScroll(0);
   }
+
+  turnChangeButton.addEventListener("click", () => {
+    if (!turnChange || turnChangeButton.disabled) return;
+    changingTurn = true;
+    syncControls();
+    send({ type: "changeTurn", sessionID: selected, ...turnChange });
+  });
 
   retry.addEventListener("click", () => {
     if (!retryID || retry.disabled) return;
@@ -556,17 +595,30 @@
   });
   input.addEventListener("input", updateFileSuggestions);
   input.addEventListener("click", updateFileSuggestions);
-  window.addEventListener("dragover", event => {
-    if (event.dataTransfer?.types?.includes("Files")) {
-      event.preventDefault();
-      form.classList.add("drop-target");
-    }
-  });
-  window.addEventListener("dragleave", event => {
-    if (!event.relatedTarget || !document.body.contains(event.relatedTarget)) form.classList.remove("drop-target");
-  });
-  window.addEventListener("drop", event => {
+  function clearFileDrag() {
     form.classList.remove("drop-target");
+  }
+
+  function acceptFileDrag(event) {
+    const transfer = event.dataTransfer;
+    if (!transfer || (!transfer.types.includes("Files") && !Array.from(transfer.items).some(item => item.kind === "file"))) {
+      clearFileDrag();
+      return;
+    }
+    event.preventDefault();
+    // Let the chat handle the drag before the webview host redirects it to the workbench.
+    event.stopPropagation();
+    transfer.dropEffect = "copy";
+    form.classList.add("drop-target");
+  }
+  window.addEventListener("dragenter", acceptFileDrag, true);
+  window.addEventListener("dragover", acceptFileDrag, true);
+  window.addEventListener("dragleave", event => {
+    if (!event.relatedTarget || !document.body.contains(event.relatedTarget)) clearFileDrag();
+  });
+  window.addEventListener("dragend", clearFileDrag);
+  window.addEventListener("drop", event => {
+    clearFileDrag();
     if (!event.dataTransfer?.files?.length) return;
     event.preventDefault();
     for (const file of event.dataTransfer.files) encodeFile(file);
@@ -683,8 +735,29 @@
       syncControls();
     } else if (message.type === "messages" && message.sessionID === selected) {
       retryID = message.retryID;
+      changeIDs = new Set(message.changeIDs);
+      turnChange = message.turnChange;
       updateTranscript(message.messages);
       syncControls();
+    } else if (message.type === "turnChangeFinished" && message.sessionID === selected) {
+      changingTurn = false;
+      syncControls();
+    } else if (message.type === "responseChanges" && message.sessionID === selected && changeIDs.has(message.messageID)) {
+      const list = views.get(message.messageID)?.changes?.list;
+      if (!list) return;
+      loadedChanges.add(message.messageID);
+      list.replaceChildren();
+      if (!message.files.length) list.textContent = text.noResponseChanges;
+      for (const file of message.files) {
+        const row = document.createElement(file.textDiff ? "button" : "div");
+        row.textContent = `${file.path} (+${file.additions} / −${file.deletions})`;
+        row.className = "menu-item";
+        if (file.textDiff) {
+          row.type = "button";
+          row.addEventListener("click", () => send({ type: "openChange", sessionID: selected, messageID: message.messageID, path: file.path }));
+        }
+        list.append(row);
+      }
     } else if (message.type === "activity" && message.sessionID === selected) {
       updateActivity(message);
     } else if (message.type === "execution" && message.sessionID === selected) {
@@ -741,8 +814,10 @@
       fileSuggestions.hidden = false;
     } else if (message.type === "attachmentAdded") {
       attachments.set(message.id, message.label);
-      pendingAttachments = Math.max(0, pendingAttachments - 1);
-      attachmentStatus.hidden = true;
+      if (message.source !== "explorer") {
+        pendingAttachments = Math.max(0, pendingAttachments - 1);
+        attachmentStatus.hidden = true;
+      }
       renderAttachments();
       syncControls();
     } else if (message.type === "attachmentRemoved") {

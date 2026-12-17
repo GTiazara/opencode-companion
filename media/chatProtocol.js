@@ -1,6 +1,7 @@
 (function () {
   const string = value => typeof value === "string";
   const boolean = value => typeof value === "boolean";
+  const count = value => Number.isSafeInteger(value) && value >= 0;
   const optional = check => value => value === undefined || check(value);
   const array = check => value => Array.isArray(value) && value.every(check);
   const oneOf = (...values) => value => values.includes(value);
@@ -27,6 +28,9 @@
     send: { ...text, attachmentIDs: array(string) },
     copy: text, openLink: { url: string }, openFile: { path: string, line: Number.isInteger },
     attachActive: session, searchFiles: { query: string },
+    responseChanges: { ...session, messageID: string },
+    openChange: { ...session, messageID: string, path: string },
+    changeTurn: { ...session, messageID: string, action: oneOf("undo", "restore") },
     attachWorkspaceFile: { ...session, path: string },
     attachDroppedFile: { ...session, name: string, mimeType: string, data: string },
     removeAttachment: { id: string }, terminalOutput: session,
@@ -40,7 +44,7 @@
     modelSelection: { key: string, label: string },
     agentSelection: { name: string, label: string },
     fileSuggestions: { query: string, paths: array(string) },
-    attachmentAdded: { id: string, label: string, kind: oneOf("file", "terminal") },
+    attachmentAdded: { id: string, label: string, kind: oneOf("file", "terminal"), source: optional(oneOf("explorer")) },
     attachmentRemoved: { id: string },
     attachmentsCleared: empty, attachmentFailed: empty,
     terminalCaptureStarted: empty,
@@ -48,7 +52,12 @@
       id: string, action: string, resources: array(string), message: optional(value => value === null || string(value))
     })) },
     selected: { ...session, title: string, preserveAttachments: optional(boolean) }, deleted: session, renamed: { ...session, title: string },
-    messages: { ...session, messages: array(chatMessage), retryID: optional(string) },
+    messages: { ...session, messages: array(chatMessage), retryID: optional(string), changeIDs: optional(array(string)),
+      turnChange: optional(shape({ messageID: string, action: oneOf("undo", "restore") })) },
+    responseChanges: { ...session, messageID: string, files: array(shape({
+      path: string, additions: count, deletions: count, textDiff: boolean
+    })) },
+    turnChangeFinished: session,
     activity: { ...session, id: string, part, append: optional(boolean) },
     execution: { ...session, stopping: boolean, canStop: boolean, execution: optional(shape({
       state: oneOf("running", "retrying", "finished", "interrupted", "failed"),

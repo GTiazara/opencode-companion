@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { realpath, stat } from "node:fs/promises";
 
 export type WorkspaceFile = { path: string; uri: vscode.Uri };
 
@@ -13,6 +14,25 @@ export function resolveWorkspaceFile(directory: string, value: string): Workspac
   const fromRoot = relative(resolve(directory), absolute);
   if (!fromRoot || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) return undefined;
   return { path: fromRoot.split(sep).join("/"), uri: vscode.Uri.file(absolute) };
+}
+
+export async function resolveExplorerFiles(directory: string, uris: vscode.Uri[], maxBytes: number): Promise<WorkspaceFile[]> {
+  const root = await realpath(directory);
+  const relativePath = (base: string, path: string) => relative(base, path).split(sep).join("/");
+  const notWorkspaceFile = () => new Error(vscode.l10n.t("Drop files from the selected workspace, not folders or links to outside files."));
+  return Promise.all(uris.map(async uri => {
+    const file = uri.scheme === "file" && resolveWorkspaceFile(directory, relativePath(directory, uri.fsPath));
+    if (!file) throw notWorkspaceFile();
+    const canonicalPath = await realpath(file.uri.fsPath);
+    const canonical = resolveWorkspaceFile(root, relativePath(root, canonicalPath));
+    if (!canonical) throw notWorkspaceFile();
+    const info = await stat(canonicalPath);
+    if (!info.isFile()) throw notWorkspaceFile();
+    if (!info.size || info.size > maxBytes) {
+      throw new Error(vscode.l10n.t("Dropped files must be non-empty and no larger than 1 MB."));
+    }
+    return { path: file.path, uri: canonical.uri };
+  }));
 }
 
 export async function searchWorkspaceFiles(directory: string, query: string): Promise<string[]> {

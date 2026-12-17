@@ -2,6 +2,8 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
 const path = require("node:path");
+const { mkdtemp, mkdir, writeFile, rm, symlink } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
 
 function loadWorkspaceContext(vscode) {
   const modulePath = require.resolve("../dist/workspaceContext.js");
@@ -26,6 +28,27 @@ test("workspace file references reject traversal and normalize safe paths", () =
   const file = resolveWorkspaceFile("/workspace", "src/app.ts");
   assert.equal(file.path, "src/app.ts");
   assert.equal(file.uri.fsPath, path.resolve("/workspace/src/app.ts"));
+});
+
+test("Explorer drops accept only files confined to the selected workspace", async () => {
+  const { resolveExplorerFiles } = loadWorkspaceContext({ Uri: { file: uri }, l10n: { t: value => value } });
+  const root = await mkdtemp(path.join(tmpdir(), "opencode-explorer-drop-"));
+  const workspace = path.join(root, "workspace");
+  const outside = path.join(root, "outside");
+  try {
+    await Promise.all([mkdir(workspace), mkdir(outside)]);
+    const file = path.join(workspace, "note #1.txt");
+    const privateFile = path.join(outside, "private.txt");
+    await Promise.all([writeFile(file, "note"), writeFile(privateFile, "private")]);
+    await symlink(outside, path.join(workspace, "linked"), "junction");
+
+    assert.equal((await resolveExplorerFiles(workspace, [uri(file)], 4))[0].path, "note #1.txt");
+    await assert.rejects(resolveExplorerFiles(workspace, [uri(file)], 3), /no larger than/);
+    await assert.rejects(resolveExplorerFiles(workspace, [uri(privateFile)], 10), /selected workspace/);
+    await assert.rejects(resolveExplorerFiles(workspace, [uri(path.join(workspace, "linked", "private.txt"))], 10), /selected workspace/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("workspace file search uses a bounded escaped query and returns relative paths", async () => {

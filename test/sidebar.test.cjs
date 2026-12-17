@@ -34,13 +34,16 @@ function setup() {
     Range: class { constructor(start, end) { this.start = start; this.end = end; } },
     workspace: {
       isTrusted: true,
+      textDocuments: [],
       workspaceFolders: [{ uri: { scheme: "file", fsPath: "/workspace" } }],
+      registerTextDocumentContentProvider: () => ({ dispose() {} }),
       fs: { stat: async () => ({ type: 1 }) },
       findFiles: async () => [],
       openTextDocument: async uri => ({ uri, lineCount: 1 }),
       onDidChangeWorkspaceFolders: () => ({ dispose() {} })
     },
     window: {
+      createTreeView: () => ({ dispose() {} }),
       activeTextEditor: undefined,
       activeTerminal: undefined,
       onDidStartTerminalShellExecution: () => ({ dispose() {} }),
@@ -66,7 +69,7 @@ function setup() {
     }
   };
   const load = Module._load;
-  for (const file of ["extension", "chatController", "chatWebview", "workspaceContext", "terminalOutput"]) {
+  for (const file of ["extension", "chatController", "chatWebview", "explorerDropView", "workspaceContext", "terminalOutput"]) {
     delete require.cache[require.resolve(`../dist/${file}.js`)];
   }
   Module._load = function (id, ...args) {

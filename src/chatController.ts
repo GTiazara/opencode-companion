@@ -5,8 +5,9 @@ import type { SessionMessageInfo, PermissionRequest, ModelRef, SessionPromptInpu
 import { activityUpdate, toChatMessages } from "./chatActivity.js";
 
 import { OpenCodeGateway, subscribeWithReconnect } from "./openCodeGateway.js";
-import { activeEditorAttachment, resolveWorkspaceFile, searchWorkspaceFiles } from "./workspaceContext.js";
+import { activeEditorAttachment, resolveExplorerFiles, resolveWorkspaceFile, searchWorkspaceFiles } from "./workspaceContext.js";
 import { captureNextTerminalOutput } from "./terminalOutput.js";
+import { ChangeDiff, responseSnapshots } from "./codeChanges.js";
 import { isIncoming, type Incoming, type Outgoing, type Execution } from "../media/chatProtocol.js";
 const isRunning = (execution?: Execution) => execution?.state === "running" || execution?.state === "retrying";
 const maxAttachments = 8;
@@ -44,6 +45,7 @@ export class Chat {
   private sessionID?: string;
   private sessions = new Set<string>();
   private readonly sessionTitles = new Map<string, string>();
+  private readonly stagedTurns = new Map<string, string>();
   private readonly sessionAgents = new Map<string, string | undefined>();
   private sessionsEpoch = 0;
   private readonly sessionModels = new Map<string, ModelRef | undefined>();
@@ -61,14 +63,19 @@ export class Chat {
   private permissionVersion = 0;
   private disposed = false;
   private ready = false;
+  private finishInitialLoad!: () => void;
+  private readonly initialLoad = new Promise<void>(resolve => { this.finishInitialLoad = resolve; });
   private initialSessionID?: string;
   private lastPrompt?: { sessionID: string; id: string; text: string; files?: SessionPromptInput["files"] };
   private sending = false;
   private changingAgent = false;
+  private changingTurn = false;
+  private snapshots = responseSnapshots([]);
+  private undoablePrompt?: string;
   private refreshing?: Promise<void>;
   private readonly messageListener: vscode.Disposable;
 
-  constructor(private readonly webview: vscode.Webview, private readonly directory: string) {
+  constructor(private readonly webview: vscode.Webview, private readonly directory: string, private readonly diff: ChangeDiff) {
     this.messageListener = webview.onDidReceiveMessage((message: unknown) => {
       if (!isIncoming(message)) {
         this.error(new Error(vscode.l10n.t("Invalid chat request.")));
@@ -92,6 +99,7 @@ export class Chat {
 
   dispose(): void {
     this.disposed = true;
+    this.finishInitialLoad();
     this.abort.abort();
     this.messageListener.dispose();
   }
@@ -162,6 +170,8 @@ export class Chat {
       this.sessionModels.set(session.id, session.model);
       this.sessionAgents.set(session.id, session.agent);
       this.sessionTitles.set(session.id, session.title || vscode.l10n.t("Untitled conversation"));
+      if (session.revert?.snapshot) this.stagedTurns.set(session.id, session.revert.messageID);
+      else this.stagedTurns.delete(session.id);
     }
     this.post({
       type: "sessions",
@@ -257,9 +267,72 @@ export class Chat {
           break;
         }
       }
-      this.post({ type: "messages", sessionID, messages: transcript, retryID: vscode.workspace.isTrusted ? this.lastPrompt?.id : undefined });
+      this.snapshots = responseSnapshots(messages);
+      let lastUser = messages.length - 1;
+      while (lastUser >= 0 && messages[lastUser]?.type !== "user") lastUser--;
+      const lastPrompt = messages[lastUser];
+      this.undoablePrompt = lastPrompt && messages.slice(lastUser + 1).some(message => this.snapshots.has(message.id))
+        ? lastPrompt.id : undefined;
+      let turnChange: Extract<Outgoing, { type: "messages" }>["turnChange"];
+      if (vscode.workspace.isTrusted && (this.snapshots.size || this.stagedTurns.has(sessionID))) {
+        try {
+          const { revert } = await client.getSession(sessionID);
+          if (revert?.snapshot) turnChange = { messageID: revert.messageID, action: "restore" };
+          else if (!revert && this.undoablePrompt) turnChange = { messageID: this.undoablePrompt, action: "undo" };
+        } catch (error) {
+          console.warn("OpenCode Prompt GUI: could not read revert state.", error);
+        }
+      }
+      if (this.disposed || sessionID !== this.sessionID || version !== this.refreshVersion) return;
+      this.post({ type: "messages", sessionID, messages: transcript, retryID: vscode.workspace.isTrusted ? this.lastPrompt?.id : undefined,
+        changeIDs: [...this.snapshots.keys()], turnChange });
       const latest = messages.at(-1);
       if (latest?.type === "assistant" && latest.time?.completed == null) return latest.time?.created;
+    }
+  }
+
+  private async changeTurn(message: Extract<Incoming, { type: "changeTurn" }>): Promise<void> {
+    const { sessionID, messageID, action } = message;
+    const validate = () => {
+      if (this.disposed || sessionID !== this.sessionID || !vscode.workspace.isTrusted ||
+          this.sending || isRunning(this.executions.get(sessionID)) ||
+          (action === "undo" && this.undoablePrompt !== messageID)) {
+        throw new Error(vscode.l10n.t("Select the latest completed turn in a trusted folder before changing its files."));
+      }
+      if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === "file")) {
+        throw new Error(vscode.l10n.t("Save your open files before undoing or restoring changes."));
+      }
+    };
+    if (this.changingTurn) throw new Error(vscode.l10n.t("A change to this turn is already in progress."));
+    validate();
+    this.changingTurn = true;
+    try {
+      const label = action === "undo" ? vscode.l10n.t("Undo changes") : vscode.l10n.t("Restore changes");
+      const choice = await vscode.window.showWarningMessage(
+        action === "undo" ? vscode.l10n.t("Undo the last turn's changes?") : vscode.l10n.t("Restore the last turn's changes?"),
+        { modal: true, detail: vscode.l10n.t("OpenCode will apply a snapshot. Back up any changes you want to keep before continuing.") }, label
+      );
+      if (choice !== label) return;
+      validate();
+      const client = this.getClient();
+      const [active, { revert }, latest] = await Promise.all([
+        client.activeSessions(), client.getSession(sessionID), action === "undo" ? client.latestPromptID(sessionID) : undefined
+      ]);
+      validate();
+      if (!active || active[sessionID] || (action === "undo" ? revert || latest !== messageID :
+          revert?.messageID !== messageID || !revert.snapshot)) {
+        throw new Error(vscode.l10n.t("The turn changed or OpenCode cannot confirm it is idle. Refresh and try again."));
+      }
+      if (action === "undo") {
+        await client.stageRevert(sessionID, messageID);
+        this.stagedTurns.set(sessionID, messageID);
+      } else {
+        await client.restoreRevert(sessionID);
+        this.stagedTurns.delete(sessionID);
+      }
+      if (sessionID === this.sessionID) await this.refreshSession(sessionID);
+    } finally {
+      this.changingTurn = false;
     }
   }
 
@@ -318,6 +391,8 @@ export class Chat {
     if (!this.sessions.has(sessionID)) throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
     if (this.sessionID !== sessionID && !preserveAttachments) this.clearAttachments();
     this.sessionID = sessionID;
+    this.snapshots = responseSnapshots([]);
+    this.undoablePrompt = undefined;
     this.lastPrompt = undefined;
     this.selectedModel = this.sessionModels.get(sessionID) ?? this.defaultModel;
     this.selectedAgent = this.sessionAgents.get(sessionID) ?? this.defaultAgent;
@@ -338,13 +413,13 @@ export class Chat {
     this.post({ type: "attachmentsCleared" });
   }
 
-  private addAttachment(attachment: Omit<ContextAttachment, "id">): void {
+  private addAttachment(attachment: Omit<ContextAttachment, "id">, source?: "explorer"): void {
     if (this.attachments.size >= maxAttachments) {
       throw new Error(vscode.l10n.t("You can attach up to {0} context items.", maxAttachments));
     }
     const id = randomUUID();
     this.attachments.set(id, { ...attachment, id });
-    this.post({ type: "attachmentAdded", id, label: attachment.label, kind: attachment.kind });
+    this.post({ type: "attachmentAdded", id, label: attachment.label, kind: attachment.kind, source });
   }
 
   private async attachActiveEditor(): Promise<void> {
@@ -376,8 +451,31 @@ export class Chat {
   }
 
   private assertContextSession(sessionID: string): void {
-    if (sessionID !== (this.sessionID ?? "")) {
+    if (this.disposed || sessionID !== (this.sessionID ?? "")) {
       throw new Error(vscode.l10n.t("The conversation changed. Attach the context again."));
+    }
+  }
+
+  async attachExplorerFiles(uris: vscode.Uri[]): Promise<void> {
+    if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
+    await this.initialLoad;
+    const sessionID = this.sessionID ?? "";
+    const checkCapacity = () => {
+      if (this.attachments.size + uris.length > maxAttachments) {
+        throw new Error(vscode.l10n.t("You can attach up to {0} context items.", maxAttachments));
+      }
+    };
+    this.assertContextSession(sessionID);
+    checkCapacity();
+    const files = await resolveExplorerFiles(this.directory, uris, maxDroppedFileBytes);
+    this.assertContextSession(sessionID);
+    checkCapacity();
+    for (const { path, uri } of files) {
+      const location = uri.toString();
+      this.addAttachment({
+        label: `@${path}`, kind: "file",
+        file: { uri: location, source: { type: "uri", uri: location }, name: path }
+      }, "explorer");
     }
   }
 
@@ -404,7 +502,11 @@ export class Chat {
         this.initialSessionID = message.sessionID;
       }
       this.ready = true;
-      await this.refresh();
+      try {
+        await this.refresh();
+      } finally {
+        if (message.type === "ready") this.finishInitialLoad();
+      }
     } else if (message.type === "new") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before starting an OpenCode conversation."));
       const session = await this.getClient().createSession(this.selectedModel, this.agentsSupported ? this.selectedAgent : undefined);
@@ -482,6 +584,27 @@ export class Chat {
         this.post({ type: "attachmentFailed" });
         throw error;
       }
+    } else if (message.type === "responseChanges" || message.type === "openChange") {
+      const range = message.sessionID === this.sessionID ? this.snapshots.get(message.messageID) : undefined;
+      if (!range) throw new Error(vscode.l10n.t("Changes for this response are no longer available."));
+      const changes = await this.getClient().sessionDiff(message.sessionID, range.from, range.to);
+      if (this.disposed || message.sessionID !== this.sessionID || this.snapshots.get(message.messageID)?.from !== range.from ||
+          this.snapshots.get(message.messageID)?.to !== range.to) return;
+      if (message.type === "responseChanges") {
+        this.post({ type: "responseChanges", sessionID: message.sessionID, messageID: message.messageID,
+          files: changes.map(file => ({ path: file.file, additions: file.additions, deletions: file.deletions,
+            textDiff: /^@@ /m.test(file.patch) })) });
+      } else {
+        const file = changes.find(file => file.file === message.path);
+        if (!file) throw new Error(vscode.l10n.t("This file is not part of the response's changes."));
+        await this.diff.open(file.file, file.patch);
+      }
+    } else if (message.type === "changeTurn") {
+      try {
+        await this.changeTurn(message);
+      } finally {
+        this.post({ type: "turnChangeFinished", sessionID: message.sessionID });
+      }
     } else if (message.type === "openFile") {
       await this.openWorkspaceFile(message.path, message.line);
     } else if (message.type === "delete") {
@@ -506,6 +629,7 @@ export class Chat {
         this.sessionsEpoch++;
         this.sessions.delete(sessionID);
         this.sessionTitles.delete(sessionID);
+        this.stagedTurns.delete(sessionID);
         this.sessionModels.delete(sessionID);
         this.sessionAgents.delete(sessionID);
         this.executions.delete(sessionID);
@@ -531,6 +655,7 @@ export class Chat {
         throw new Error(vscode.l10n.t("This link cannot be opened."));
       }
     } else if (message.type === "send" || message.type === "retry") {
+      if (this.changingTurn) throw new Error(vscode.l10n.t("A change to this turn is already in progress."));
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before sending a message."));
       const retry = message.type === "retry";
       const prompt = this.lastPrompt;

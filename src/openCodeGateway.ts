@@ -37,6 +37,21 @@ export class OpenCodeGateway {
     return this.sdk.message.list(cursor ? { sessionID, cursor } : { sessionID, limit: 100, order: "asc" });
   }
 
+  async latestPromptID(sessionID: string): Promise<string | undefined> {
+    let cursor: string | undefined;
+    do {
+      const page = await this.sdk.message.list(cursor ? { sessionID, cursor } : { sessionID, limit: 100, order: "desc" });
+      const prompt = page.data.find(message => message.type === "user");
+      if (prompt) return prompt.id;
+      cursor = page.cursor.next ?? undefined;
+    } while (cursor);
+  }
+
+  sessionDiff(sessionID: string, from: string, to: string) { return this.sdk.session.diff({ sessionID, from, to }); }
+  getSession(sessionID: string) { return this.sdk.session.get({ sessionID }); }
+  stageRevert(sessionID: string, messageID: string) { return this.sdk.session.revert.stage({ sessionID, messageID, files: true }); }
+  restoreRevert(sessionID: string) { return this.sdk.session.revert.clear({ sessionID }); }
+
   async activeSessions() {
     try {
       return await this.sdk.session.active();

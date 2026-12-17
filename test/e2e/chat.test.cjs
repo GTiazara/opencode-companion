@@ -68,6 +68,19 @@ function openCodeFixture() {
       case "GET /api/agent": return json({ data: agents });
       case "GET /api/session": return json({ data: sessions, cursor: {} });
       case "GET /api/session/active": return json({ data: running ? { [sessionID]: { type: "running" } } : {} });
+      case `GET ${sessionPath}`: return json({ data: sessions[0] });
+      case `GET ${sessionPath}/diff`:
+        if (url.searchParams.get("from") !== "snapshot_before" || url.searchParams.get("to") !== "snapshot_after") {
+          return response.writeHead(400).end("Expected response snapshot range");
+        }
+        return json({ data: [{ file: "src/fixture.ts", additions: 1, deletions: 1, status: "modified",
+          patch: "--- a/src/fixture.ts\n+++ b/src/fixture.ts\n@@ -1 +1 @@\n-const line1 = 1;\n+const line1 = 2;\n" }] });
+      case `POST ${sessionPath}/revert/stage`:
+        sessions[0].revert = { messageID: payload.messageID, snapshot: "snapshot_after" };
+        return json({ data: sessions[0].revert });
+      case `DELETE ${sessionPath}/revert`:
+        delete sessions[0].revert;
+        return response.writeHead(204).end();
       case "POST /api/session": {
         const session = { id: sessionID, title: "Test conversation", model: payload.model, agent: payload.agent };
         sessions.push(session);
@@ -113,7 +126,8 @@ function openCodeFixture() {
         messages.at(-1).content.at(-1).text = formattedAnswer;
         for (const stream of streams) writeEvent(stream, "session.execution.interrupted", { sessionID, reason: "user" });
         return json({ interrupted: true });
-      case `GET ${sessionPath}/message`: return json({ data: messages, cursor: {} });
+      case `GET ${sessionPath}/message`:
+        return json({ data: url.searchParams.get("order") === "desc" ? [...messages].reverse() : messages, cursor: {} });
       case `GET ${sessionPath}/permission`: return json({ data: permissions });
       case `POST ${replyPath}`:
         permissions.length = 0;
@@ -141,10 +155,11 @@ function openCodeFixture() {
   };
 }
 
-test("the chat restores and stops a turn, renders Markdown safely, then copies and retries", { timeout: 90000 }, async t => {
+test("the chat accepts Explorer and system file drops, restores and stops a turn, then copies and retries", { timeout: 90000 }, async t => {
   const fixture = openCodeFixture();
   const root = await mkdtemp(join(tmpdir(), "opencode-companion-e2e-"));
   const workspace = join(root, "workspace");
+  const droppedFile = join(root, "notes.txt");
   const profile = join(root, "profile");
   const state = join(root, "state");
   let app;
@@ -155,6 +170,8 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await mkdir(join(workspace, "src"), { recursive: true });
     await writeFile(join(workspace, "src", "fixture.ts"), Array.from({ length: 14 }, (_, index) => `const line${index + 1} = ${index + 1};`).join("\n"));
     await Promise.all([
+      writeFile(droppedFile, "dropped context"),
+      writeFile(join(workspace, "explorer-context.txt"), "file from the Explorer"),
       writeFile(join(state, "opencode", "service.json"), JSON.stringify({
         ...serviceInfo, id: "test", url: `http://127.0.0.1:${fixture.server.address().port}`
       })),
@@ -189,16 +206,19 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     const conversationTitle = chat.locator("#conversation-title");
     const agentPicker = chat.locator("#agent-picker");
 
-    try {
-      // The first click also waits for VS Code to register the view container.
-      await chatIcon.click({ timeout: 30000 });
-    } catch (error) {
-      const labels = await activityBar.locator("[aria-label]").evaluateAll(
-        entries => entries.map(entry => entry.getAttribute("aria-label"))
-      ).catch(diagnosticError => `Unavailable: ${diagnosticError.message}`);
-      t.diagnostic(`VS Code activity bar labels: ${JSON.stringify(labels)}`);
-      throw error;
+    const explorerIcon = activityBar.locator('a[aria-label^="Explorer"]');
+    await explorerIcon.waitFor({ timeout: 30000 });
+    if (!await explorerIcon.evaluate(icon => icon.getAttribute("aria-selected") === "true" || icon.closest(".checked") !== null)) {
+      await explorerIcon.click();
     }
+    const explorerFile = window.getByRole("treeitem", { name: "explorer-context.txt", exact: true });
+    const dropTarget = window.getByText("Drop files here to add to OpenCode", { exact: true });
+    const dropHeader = window.locator(".pane-header").filter({ hasText: "OpenCode Context" });
+    await dropHeader.waitFor();
+    if (await dropHeader.getAttribute("aria-expanded") !== "true") await dropHeader.click();
+    await explorerFile.dragTo(dropTarget);
+    await chat.locator(".attachment-chip").getByText("@explorer-context.txt", { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), "");
     await status.getByText("Connected", { exact: true }).waitFor();
     await chatModels.getByText("fixture / Local test model", { exact: true }).waitFor({ state: "attached" });
     assert.ok(await chat.locator("#form #models").count());
@@ -238,11 +258,28 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await contextMenu.waitFor({ state: "hidden" });
     await fileSuggestion.click();
     await chat.locator(".attachment-chip").getByText("src/fixture.ts", { exact: true }).waitFor();
-    await input.evaluate(node => {
-      const transfer = new DataTransfer();
-      transfer.items.add(new File(["dropped context"], "notes.txt", { type: "text/plain" }));
-      window.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }));
-    });
+    const cdp = await window.context().newCDPSession(window);
+    try {
+      const { x, y, width, height } = await input.boundingBox();
+      const drag = { x: x + width / 2, y: y + height / 2, data: { items: [], files: [droppedFile], dragOperationsMask: 1 } };
+      const dropHint = chat.getByText("Release to attach", { exact: true });
+
+      const textDrag = { ...drag, data: { items: [{ mimeType: "text/plain", data: "not a file" }], dragOperationsMask: 1 } };
+      await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...textDrag });
+      await cdp.send("Input.dispatchDragEvent", { type: "dragOver", ...textDrag });
+      assert.equal(await dropHint.isVisible(), false);
+      await cdp.send("Input.dispatchDragEvent", { type: "dragCancel", ...textDrag });
+
+      await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...drag });
+      await cdp.send("Input.dispatchDragEvent", { type: "dragOver", ...drag });
+      await dropHint.waitFor();
+      assert.equal(await input.evaluate(node => getComputedStyle(node).outlineWidth), "2px");
+      assert.equal(await chat.locator(".attachment-chip").getByText("notes.txt", { exact: true }).count(), 0);
+      await cdp.send("Input.dispatchDragEvent", { type: "drop", ...drag });
+      await dropHint.waitFor({ state: "hidden" });
+    } finally {
+      await cdp.detach();
+    }
     await chat.locator(".attachment-chip").getByText("notes.txt", { exact: true }).waitFor();
     await input.press("Enter");
     const transcript = chat.locator("#messages");
@@ -251,15 +288,19 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     assert.equal(await alert.textContent(), "");
     const promptRequest = fixture.requests.find(({ route }) => route === `POST ${sessionPath}/prompt`);
     assert.equal(promptRequest.payload.text, "Review @src/fixture.ts");
+    const explorerUri = `file://${join(workspace, "explorer-context.txt")}`;
     assert.deepEqual(promptRequest.payload.files[0], {
+      uri: explorerUri, source: { type: "uri", uri: explorerUri }, name: "explorer-context.txt"
+    });
+    assert.deepEqual(promptRequest.payload.files[1], {
       uri: `file://${join(workspace, "src", "fixture.ts")}`,
       source: { type: "uri", uri: `file://${join(workspace, "src", "fixture.ts")}` },
       name: "src/fixture.ts",
       mention: { start: 7, end: 22, text: "@src/fixture.ts" }
     });
-    assert.equal(promptRequest.payload.files[1].name, "notes.txt");
-    assert.equal(promptRequest.payload.files[1].source.type, "inline");
-    assert.match(promptRequest.payload.files[1].uri, /^data:text\/plain;base64,/);
+    assert.equal(promptRequest.payload.files[2].name, "notes.txt");
+    assert.equal(promptRequest.payload.files[2].source.type, "inline");
+    assert.equal(promptRequest.payload.files[2].uri, `data:text/plain;base64,${Buffer.from("dropped context").toString("base64")}`);
     assert.deepEqual(fixture.requests.filter(({ route }) => route === "POST /api/session"), [
       { route: "POST /api/session", payload: { location: { directory: workspace }, model, agent: "plan" } }
     ]);
@@ -343,6 +384,26 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await assertClipboard(markdown.getByRole("button", { name: "Copy code" }), codeSample);
     await assertClipboard(transcript.locator(".message-assistant").getByRole("button", { name: "Copy message" }), formattedAnswer);
 
+    fixture.messages.at(-1).snapshot = { start: "snapshot_before", end: "snapshot_after", files: ["src/fixture.ts"] };
+    await chat.getByRole("button", { name: "Refresh", exact: true }).click();
+    await transcript.getByText("Changed files", { exact: true }).click();
+    await transcript.getByRole("button", { name: "src/fixture.ts (+1 / −1)" }).click();
+    await window.locator(".tab[aria-label*='OpenCode diff excerpts']").waitFor();
+    const undo = chat.getByRole("button", { name: "Undo last turn's changes", exact: true });
+    const restore = chat.getByRole("button", { name: "Restore last turn's changes", exact: true });
+    const turnDialog = window.locator(".monaco-dialog-box");
+    await undo.click();
+    await turnDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(fixture.count(`POST ${sessionPath}/revert/stage`), 0);
+    await undo.click();
+    await turnDialog.getByRole("button", { name: "Undo changes", exact: true }).click();
+    await restore.click();
+    await turnDialog.getByRole("button", { name: "Restore changes", exact: true }).click();
+    await undo.waitFor();
+    assert.deepEqual(fixture.requests.find(request => request.route === `POST ${sessionPath}/revert/stage`).payload,
+      { messageID: fixture.messages[0].id, files: true });
+    assert.equal(fixture.count(`DELETE ${sessionPath}/revert`), 1);
+
     await input.fill("Keep this draft");
     const listsBeforeHide = fixture.count("GET /api/session");
     await activityBar.locator('a[aria-label^="Explorer"]').click();
@@ -410,6 +471,8 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     assert.equal(await transcript.evaluate(node => node.scrollTop), 0);
     await jump.click();
     assert.ok(await transcript.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop <= 24));
+
+    assert.equal(await alert.textContent(), "");
   } catch (error) {
     t.diagnostic(`OpenCode fixture requests: ${JSON.stringify(fixture.requests)}`);
     throw error;

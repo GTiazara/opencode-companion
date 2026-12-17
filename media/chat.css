@@ -235,6 +235,12 @@ form:focus-within { border-color: var(--vscode-focusBorder); }
   max-width: min(280px, 100%);
 }
 .attachment-hint, .attachment-status { color: var(--vscode-descriptionForeground); font-size: 0.85em; }
+.drop-hint, .drop-target .idle-drop-hint { display: none; }
+.drop-target .drop-hint {
+  display: inline;
+  color: var(--vscode-foreground);
+  font-weight: 600;
+}
 .attachments { display: flex; flex-wrap: wrap; gap: 5px; }
 .attachments:empty { display: none; }
 .attachment-chip {
@@ -274,7 +280,13 @@ form:focus-within { border-color: var(--vscode-focusBorder); }
   box-shadow: 0 4px 12px var(--vscode-widget-shadow);
 }
 .file-suggestions .menu-item { overflow-wrap: anywhere; }
-form.drop-target { border-color: var(--vscode-focusBorder); background: var(--vscode-inputOption-activeBackground); }
+form.drop-target { border-color: var(--vscode-focusBorder); }
+form.drop-target #input {
+  border-radius: 6px;
+  outline: 2px solid var(--vscode-focusBorder, currentColor);
+  outline-offset: -2px;
+  background: var(--vscode-list-dropBackground, var(--vscode-inputOption-activeBackground));
+}
 .composer-options { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .composer-options select { flex: 1 1 105px; width: auto; }
 .agent-modes { display: flex; gap: 3px; }

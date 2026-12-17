@@ -3,7 +3,7 @@
   "displayName": "OpenCode Prompt GUI",
   "icon": "media/marketplace-icon.png",
   "description": "%extension.description%",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "gtiazara",
   "private": true,
   "license": "MIT",
@@ -38,6 +38,13 @@
       ]
     },
     "views": {
+      "explorer": [
+        {
+          "id": "opencodeCompanion.explorerDrop",
+          "name": "%view.explorerDrop%",
+          "when": "workspaceFolderCount != 0 && isWorkspaceTrusted"
+        }
+      ],
       "opencodeCompanion": [
         {
           "id": "opencodeCompanion.chat",
@@ -54,8 +61,28 @@
       {
         "command": "opencodeCompanion.chooseFolder",
         "title": "%command.chooseFolder%"
+      },
+      {
+        "command": "opencodeCompanion.showUpdate",
+        "title": "%command.showUpdate%",
+        "icon": "$(cloud-download)"
       }
-    ]
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "opencodeCompanion.showUpdate",
+          "when": "view == opencodeCompanion.chat && opencodeCompanion.updateAvailable",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "opencodeCompanion.showUpdate",
+          "when": "opencodeCompanion.updateAvailable"
+        }
+      ]
+    }
   },
   "scripts": {
     "build": "tsc",

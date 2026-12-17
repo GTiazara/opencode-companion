@@ -72,6 +72,17 @@ suivez les instructions. Ne partagez jamais vos clés dans le chat.
    la fois. Entrée envoie le message ; Maj+Entrée ajoute une ligne ; Échap
    ferme le menu ouvert ou arrête la réponse en cours.
 
+Si OpenCode fournit des instantanés, dépliez **Fichiers modifiés** sous une
+réponse pour voir le nombre de lignes ajoutées et supprimées. Sélectionnez
+un fichier pour comparer les extraits dans le diff natif de l'éditeur.
+Dans un dossier de confiance, vous pouvez annuler les changements du dernier
+tour terminé puis les restaurer, avec confirmation. Enregistrez vos fichiers
+ouverts et sauvegardez au préalable vos propres changements.
+
+Une icône de mise à jour apparaît dans la barre de titre du chat si le
+Marketplace VS Code ou Open VSX propose une version stable plus récente.
+Elle ouvre le panneau Extensions, sans installation automatique.
+
 Pendant une réponse, **Arrêter** interrompt l'exécution dans OpenCode et
 conserve la réponse partielle. L'état d'exécution est distinct de la connexion.
 Dépliez les étapes d'outils pour voir leur activité, ou le bloc de raisonnement
@@ -85,11 +96,16 @@ le suivi. **Réessayer la dernière demande** renvoie le dernier texte dans la
 même conversation, sans remplacer la réponse précédente ni effacer le brouillon.
 
 Le bouton **Ajouter du contexte** permet de joindre le fichier actif ou la
-sélection de l’éditeur, ou de choisir des fichiers. Vous pouvez aussi déposer
-des fichiers sur le panneau, ou saisir `@` suivi d’un nom pour choisir un
-fichier de l’espace de travail. Chaque élément joint apparaît sous forme de
-puce retirable. La limite est de huit éléments, avec un maximum de 1 Mo par
-fichier déposé.
+sélection de l’éditeur, ou de choisir des fichiers. Vous pouvez aussi glisser
+des fichiers depuis le gestionnaire de fichiers de votre système sur le chat.
+Le champ de saisie s’éclaire et affiche **Relâchez pour joindre** quand le
+chat détecte le fichier. Vous pouvez aussi saisir `@` suivi d’un nom pour
+choisir un fichier de l’espace de travail.
+Dans l’Explorateur de VS Code ou de VSCodium, dépliez **Contexte OpenCode**
+et déposez les fichiers sur la ligne de cette vue. Le chat s’ouvre et affiche une puce
+`@nom-du-fichier` pour chaque fichier joint, sans modifier votre brouillon.
+Chaque fichier joint apparaît sous forme de puce retirable avant l’envoi.
+La limite est de huit éléments, avec un maximum de 1 Mo par fichier déposé.
 
 Pour joindre une sortie de terminal, choisissez **Joindre la sortie du
 terminal**, puis exécutez une commande dans le terminal intégré actif. Cette

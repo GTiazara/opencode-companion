@@ -72,6 +72,16 @@ Never share your keys in the chat.
    Enter sends; Shift+Enter adds a line; Escape closes the open menu or stops
    the current response.
 
+When OpenCode provides snapshots, expand **Changed files** beneath a response
+to see added and removed line counts. Open a file from the list to compare the
+reported excerpts in the editor's native diff. In a trusted workspace you
+can undo the latest completed turn's changes and restore them, with
+confirmation. Save open files and back up your own changes first.
+
+The chat's title bar shows an update icon when the VS Code Marketplace or
+Open VSX offers a newer stable release. It opens the Extensions panel and
+does not install the update automatically.
+
 While a response is running, **Stop** interrupts it in OpenCode and keeps the
 partial response. The execution status is separate from the connection status.
 Expand tool steps to inspect their activity, or expand the reasoning block
@@ -84,9 +94,14 @@ following. **Retry last request** sends the last text prompt again in the
 same conversation without replacing the previous answer or clearing your draft.
 
 Use **Add context** to attach the active file or editor selection, or choose
-files from disk. You can also drop files on the panel or type `@` followed by a
-name to select a workspace file. Each attachment appears as a removable chip.
-The limit is eight items and 1 MB per dropped file.
+files from disk. When you drag files from your system's file manager onto
+the chat, the input highlights and shows **Release to attach**. You can
+also type `@` followed by a name to select a workspace file.
+In the VS Code or VSCodium Explorer, expand **OpenCode Context** and drop
+workspace files on its row. The chat opens with removable `@file` chips and leaves
+your draft unchanged.
+Each attachment appears as a removable chip before sending. The limit is
+eight items and 1 MB per dropped file.
 
 To attach terminal output, choose **Attach terminal output**, then run a
 command in the active integrated terminal. This one-shot capture requires shell
