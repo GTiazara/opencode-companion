@@ -1,0 +1,28 @@
+name: Publish to Visual Studio Marketplace
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    environment: marketplace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run package -- --out release.vsix
+      - name: Publish to Visual Studio Marketplace
+        run: npm exec -- vsce publish --oidc --packagePath release.vsix --skip-duplicate
