@@ -22,10 +22,7 @@ function modelKey(model: ModelRef): string {
 export function supportsOpenCodeVersion(version: string): boolean {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
   if (!match) return false;
-  const major = BigInt(match[1]!);
-  const minor = BigInt(match[2]!);
-  const patch = BigInt(match[3]!);
-  return major > 2n || (major === 2n && (minor > 3n || (minor === 3n && patch >= 2n)));
+  return BigInt(match[1]!) >= 2n;
 }
 
 export function toChatMessages(messages: SessionMessageInfo[]): ChatMessage[] {
@@ -53,6 +50,8 @@ class Chat {
   private refreshVersion = 0;
   private permissionVersion = 0;
   private disposed = false;
+  private ready = false;
+  private refreshing?: Promise<void>;
   private readonly messageListener: vscode.Disposable;
 
   constructor(private readonly webview: vscode.Webview, private readonly directory: string) {
@@ -84,10 +83,26 @@ class Chat {
     console.error("OpenCode Prompt GUI:", error);
   }
 
-  async start(): Promise<void> {
-    await this.connect();
-    void this.events();
+  refreshOnReveal(): void {
+    if (!this.ready || this.refreshing || this.disposed) return;
+    void this.refresh().catch(error => this.error(error));
+  }
+
+  private refresh(): Promise<void> {
+    return this.refreshing ??= this.loadChat().finally(() => { this.refreshing = undefined; });
+  }
+
+  private async loadChat(): Promise<void> {
+    if (!this.client) {
+      await this.connect();
+      if (this.disposed) return;
+      void this.events();
+    }
     await Promise.all([this.listSessions(), this.listModels()]);
+    const sessionID = this.sessionID;
+    if (sessionID && !this.disposed) {
+      await Promise.all([this.refreshMessages(sessionID), this.refreshPermissions(sessionID)]);
+    }
   }
 
   private async connect(): Promise<void> {
@@ -95,7 +110,7 @@ class Chat {
       import("@opencode/client"), import("@opencode/client/service")
     ]);
     const endpoint = await Service.discover({ version: supportsOpenCodeVersion });
-    if (!endpoint) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode 2.3.2 or newer, run 'opencode service start', then reopen the chat."));
+    if (!endpoint) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode 2.0.0 or newer, run 'opencode service start', then reopen the chat."));
     this.client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) });
   }
 
@@ -190,8 +205,9 @@ class Chat {
   }
 
   private async handle(message: Incoming): Promise<void> {
-    if (message.type === "ready") {
-      await this.start();
+    if (message.type === "ready" || message.type === "refresh") {
+      this.ready = true;
+      await this.refresh();
     } else if (message.type === "new") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before starting an OpenCode conversation."));
       const session = await this.getClient().session.create({ location: { directory: this.directory }, model: this.selectedModel });
@@ -201,6 +217,7 @@ class Chat {
       await this.select(message.sessionID);
     } else if (message.type === "delete" && typeof message.sessionID === "string") {
       try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before deleting a conversation."));
         const sessionID = message.sessionID;
         if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
           throw new Error(vscode.l10n.t("Select a valid conversation before deleting it."));
@@ -263,13 +280,6 @@ class Chat {
       if (!sessionID) throw new Error(vscode.l10n.t("No conversation selected."));
       await this.getClient().permission.reply({ sessionID, requestID: message.requestID, decision: message.decision });
       await this.refreshPermissions(sessionID);
-    } else if (message.type === "refresh") {
-      if (!this.client) {
-        await this.start();
-        return;
-      }
-      await Promise.all([this.listSessions(), this.listModels()]);
-      if (this.sessionID) await Promise.all([this.refreshMessages(this.sessionID), this.refreshPermissions(this.sessionID)]);
     }
   }
 
@@ -337,7 +347,11 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    const visibilityListener = view.onDidChangeVisibility(() => {
+      if (this.view === view && view.visible) this.chat?.refreshOnReveal();
+    });
     view.onDidDispose(() => {
+      visibilityListener.dispose();
       if (this.view === view) {
         this.renderVersion++;
         this.chat?.dispose();

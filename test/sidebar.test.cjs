@@ -2,17 +2,15 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
 
-test("registers a sidebar view, focuses it from the command, and disposes its chat", async () => {
+function setup() {
   let provider;
   let command;
   let disposeView;
+  let visibilityChanged;
   let listenerDisposed = false;
   let onMessage;
-  let resolveMessages;
-  const messagesPosted = new Promise(resolve => { resolveMessages = resolve; });
-  let resolveModel;
-  const modelChanged = new Promise(resolve => { resolveModel = resolve; });
   const posted = [];
+  const outputs = new Map();
   const invoked = [];
   let choice;
   const dialogs = [];
@@ -47,6 +45,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
     }
   };
   const load = Module._load;
+  delete require.cache[require.resolve("../dist/extension.js")];
   Module._load = function (id, ...args) {
     return id === "vscode" ? vscode : load.call(this, id, ...args);
   };
@@ -56,8 +55,6 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
 
   const context = { extensionUri: "/extension", subscriptions: [] };
   extension.activate(context);
-  command();
-  assert.deepEqual(invoked, ["opencodeCompanion.chat.focus"]);
   const view = {
     webview: {
       cspSource: "vscode-resource:",
@@ -68,13 +65,31 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
       },
       postMessage: message => {
         posted.push(message);
-        if (message.type === "messages") resolveMessages(message);
-        if (message.type === "modelChanged") resolveModel();
+        outputs.get(message.type)?.(message);
       }
     },
-    onDidDispose: callback => { disposeView = callback; }
+    visible: true,
+    onDidDispose: callback => { disposeView = callback; },
+    onDidChangeVisibility: callback => { visibilityChanged = callback; return { dispose() {} }; }
   };
   provider.resolveWebviewView(view);
+  return {
+    provider, view, vscode, posted, command, invoked, dialogs, translations,
+    setChoice: value => { choice = value; },
+    onMessage: message => onMessage(message),
+    nextOutput: type => new Promise(resolve => { outputs.set(type, resolve); }),
+    setVisible: value => { view.visible = value; visibilityChanged(); },
+    dispose: () => { disposeView(); return listenerDisposed; }
+  };
+}
+
+test("registers a sidebar view, focuses it from the command, and disposes its chat", async () => {
+  const {
+    provider, view, vscode, posted, command, invoked, dialogs, translations,
+    setChoice, onMessage, nextOutput, dispose
+  } = setup();
+  command();
+  assert.deepEqual(invoked, ["opencodeCompanion.chat.focus"]);
   assert.match(view.webview.html, /id="messages"/);
   assert.match(view.webview.html, /id="form"/);
   assert.match(view.webview.html, /<html lang="en">/);
@@ -114,6 +129,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
   await provider.chat.listModels();
   assert.deepEqual(posted.find(message => message.type === "models").models.map(model => model.id), ["first"]);
   provider.chat.sessions = new Set(["session"]);
+  const messagesPosted = nextOutput("messages");
   onMessage({ type: "select", sessionID: "session" });
   const result = await messagesPosted;
   assert.deepEqual(requests, [
@@ -121,6 +137,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
     { sessionID: "session", cursor: "next-page" }
   ]);
   assert.deepEqual(result.messages.map(message => message.text), ["un", "deux"]);
+  const modelChanged = nextOutput("modelChanged");
   onMessage({ type: "model", sessionID: "session", modelKey: '["test","first"]' });
   await modelChanged;
   assert.deepEqual(switches, [{ sessionID: "session", model: { id: "first", providerID: "test" } }]);
@@ -133,7 +150,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
   assert.equal(removals.length, 0);
   assert.equal(provider.chat.sessionID, "session");
 
-  choice = "Delete";
+  setChoice("Delete");
   removeError = new Error("Échec du serveur");
   await assert.rejects(provider.chat.handle({ type: "delete", sessionID: "session" }), /Échec du serveur/);
   assert.equal(provider.chat.sessionID, "session");
@@ -141,7 +158,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
 
   removeError = undefined;
   vscode.env.language = "fr";
-  choice = "Supprimer";
+  setChoice("Supprimer");
   await provider.chat.handle({ type: "delete", sessionID: "session" });
   assert.equal(dialogs.at(-1)[0], "Supprimer « Ma conversation » ?");
   assert.match(dialogs.at(-1)[1].detail, /sous-conversations/);
@@ -160,6 +177,169 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
   assert.match(view.webview.html, /\\u003c\/script>/);
   assert.doesNotMatch(view.webview.html, /<\/script><img src=x>/);
   translations["New conversation"] = originalNewConversation;
-  disposeView();
-  assert.equal(listenerDisposed, true);
+  assert.equal(dispose(), true);
+});
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const model = { id: "chat", providerID: "fixture" };
+const session = { id: "session", title: "Original", model };
+
+function stubConnection(t, chat, listSessions) {
+  const listModels = t.mock.fn(async () => ({ data: [{ ...model, name: "Chat", enabled: true }] }));
+  const listMessages = t.mock.fn(async () => ({ data: [], cursor: {} }));
+  const listPermissions = t.mock.fn(async () => []);
+  const connect = t.mock.method(chat, "connect", async () => {
+    chat.client = {
+      session: { list: listSessions },
+      model: { list: listModels, default: async () => ({ data: model }) },
+      message: { list: listMessages },
+      permission: { list: listPermissions }
+    };
+  });
+  const events = t.mock.method(chat, "events", async () => {});
+  return { connect, events, listModels, listMessages, listPermissions };
+}
+
+test("refreshes once per reopen, not on hide or during the initial load", async t => {
+  const { provider, posted, onMessage, setVisible, dispose } = setup();
+  t.after(dispose);
+  let finishInitialLoad;
+  const initialLoad = new Promise(resolve => { finishInitialLoad = resolve; });
+  const listSessions = t.mock.fn(async () => initialLoad);
+  const { connect, events, listModels, listMessages, listPermissions } = stubConnection(t, provider.chat, listSessions);
+
+  assert.equal(listSessions.mock.callCount(), 0);
+  onMessage({ type: "ready" });
+  await settle();
+  setVisible(false);
+  setVisible(true);
+  await settle();
+  assert.equal(listSessions.mock.callCount(), 1);
+  assert.equal(listModels.mock.callCount(), 1);
+  finishInitialLoad({ data: [session], cursor: {} });
+  await settle();
+
+  onMessage({ type: "select", sessionID: session.id });
+  await settle();
+  setVisible(false);
+  await settle();
+  assert.equal(listSessions.mock.callCount(), 1);
+  assert.equal(listModels.mock.callCount(), 1);
+  setVisible(true);
+  await settle();
+  assert.equal(listSessions.mock.callCount(), 2);
+  assert.equal(listModels.mock.callCount(), 2);
+  assert.equal(listMessages.mock.callCount(), 2);
+  assert.deepEqual(listPermissions.mock.calls.map(call => call.arguments), [[{ sessionID: session.id }], [{ sessionID: session.id }]]);
+  assert.deepEqual(posted.filter(message => message.type === "selected"), [{ type: "selected", sessionID: session.id }]);
+  assert.equal(connect.mock.callCount(), 1);
+  assert.equal(events.mock.callCount(), 1);
+});
+
+test("a successful manual retry after an initial list error restores refresh on reopen", async t => {
+  const { provider, posted, onMessage, setVisible, dispose } = setup();
+  t.after(dispose);
+  t.mock.method(console, "error", () => {});
+  let response = new Error("Session list unavailable");
+  const listSessions = t.mock.fn(async () => {
+    if (response instanceof Error) throw response;
+    return response;
+  });
+  const { connect, events } = stubConnection(t, provider.chat, listSessions);
+
+  onMessage({ type: "ready" });
+  await settle();
+  assert.deepEqual(posted.find(message => message.type === "error"), { type: "error", message: response.message });
+
+  response = { data: [session], cursor: {} };
+  onMessage({ type: "refresh" });
+  await settle();
+  assert.equal(posted.findLast(message => message.type === "sessions").sessions[0].title, session.title);
+
+  response = { data: [{ ...session, title: "Updated" }], cursor: {} };
+  setVisible(false);
+  setVisible(true);
+  await settle();
+  assert.equal(posted.findLast(message => message.type === "sessions").sessions[0].title, "Updated");
+  assert.equal(connect.mock.callCount(), 1);
+  assert.equal(events.mock.callCount(), 1);
+});
+
+test("reopening retries discovery if OpenCode was unavailable on first opening", async t => {
+  const { provider, posted, onMessage, setVisible, dispose } = setup();
+  t.after(dispose);
+  t.mock.method(console, "error", () => {});
+  const { connect, events } = stubConnection(t, provider.chat, async () => ({ data: [session], cursor: {} }));
+  connect.mock.mockImplementationOnce(async () => { throw new Error("OpenCode service not found"); });
+
+  onMessage({ type: "ready" });
+  await settle();
+  assert.deepEqual(posted.find(message => message.type === "error"), { type: "error", message: "OpenCode service not found" });
+  setVisible(false);
+  await settle();
+  assert.equal(connect.mock.callCount(), 1);
+  setVisible(true);
+  await settle();
+  assert.deepEqual(posted.find(message => message.type === "sessions").sessions, [{ id: session.id, title: session.title }]);
+  assert.equal(connect.mock.callCount(), 2);
+  assert.equal(events.mock.callCount(), 1);
+});
+
+test("switching folders ignores the previous folder's in-flight history", async t => {
+  const { provider, vscode, posted, onMessage, dispose } = setup();
+  t.after(dispose);
+  const secondFolder = { uri: { scheme: "file", fsPath: "/second" } };
+  vscode.workspace.workspaceFolders.push(secondFolder);
+  vscode.window.showWorkspaceFolderPick = async () => secondFolder;
+  let finishOldHistory;
+  const oldHistory = new Promise(resolve => { finishOldHistory = resolve; });
+  const oldList = t.mock.fn(() => oldHistory);
+  stubConnection(t, provider.chat, oldList);
+  onMessage({ type: "ready" });
+  await settle();
+  assert.equal(oldList.mock.calls[0].arguments[0].directory, "/workspace");
+
+  await provider.chooseFolder();
+  const newList = t.mock.fn(async () => ({ data: [{ ...session, id: "second", title: "Second folder" }], cursor: {} }));
+  stubConnection(t, provider.chat, newList);
+  onMessage({ type: "ready" });
+  await settle();
+  finishOldHistory({ data: [session], cursor: {} });
+  await settle();
+
+  assert.deepEqual(newList.mock.calls.map(call => call.arguments[0]), [
+    { directory: "/second", parentID: null, archived: false, limit: 100, order: "desc" }
+  ]);
+  assert.deepEqual(posted.filter(message => message.type === "sessions"), [
+    { type: "sessions", sessions: [{ id: "second", title: "Second folder" }], truncated: false }
+  ]);
+});
+
+test("an untrusted workspace can read history but cannot mutate an OpenCode session", async t => {
+  const { provider, vscode, posted, dialogs, onMessage, setChoice, dispose } = setup();
+  t.after(dispose);
+  vscode.workspace.isTrusted = false;
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  onMessage({ type: "ready" });
+  await settle();
+  await chat.handle({ type: "select", sessionID: session.id });
+  assert.ok(posted.some(message => message.type === "messages"));
+
+  const mutate = t.mock.fn();
+  Object.assign(chat.client.session, { create: mutate, prompt: mutate, switchModel: mutate, remove: mutate });
+  chat.client.permission.reply = mutate;
+  setChoice("Delete");
+  for (const message of [
+    { type: "new" },
+    { type: "send", text: "Hello" },
+    { type: "model", modelKey: '["fixture","chat"]', sessionID: session.id },
+    { type: "permission", requestID: "req_fixture", decision: "once" },
+    { type: "delete", sessionID: session.id }
+  ]) {
+    await assert.rejects(chat.handle(message), /Trust this folder/, message.type);
+  }
+  assert.equal(mutate.mock.callCount(), 0);
+  assert.equal(dialogs.length, 0);
+  assert.ok(posted.some(message => message.type === "deleteFinished"));
 });

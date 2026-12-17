@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- Refresh conversations and models when the chat panel reopens, with retry after an initial failure.
+- Prevent conversation deletion in untrusted workspaces.
+- Run regression tests in CI and add a pre-release check of the installed VSIX against a real OpenCode service.
+
+## 0.1.3
+
+- Allow connections to stable OpenCode services from version 2.0.0.
+
 ## 0.1.2
 
 - Updated the display name to OpenCode Prompt GUI.

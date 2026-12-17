@@ -1,9 +1,10 @@
 {
-  "OpenCode service not found or incompatible. Install stable OpenCode 2.3.2 or newer, run 'opencode service start', then reopen the chat.": "Service OpenCode introuvable ou incompatible. Installez OpenCode 2.3.2 ou supérieur (version stable), lancez « opencode service start », puis rouvrez le chat.",
+  "OpenCode service not found or incompatible. Install stable OpenCode 2.0.0 or newer, run 'opencode service start', then reopen the chat.": "Service OpenCode introuvable ou incompatible. Installez OpenCode 2.0.0 ou supérieur (version stable), lancez « opencode service start », puis rouvrez le chat.",
   "OpenCode connection is unavailable.": "Connexion OpenCode non disponible.",
   "Untitled conversation": "Conversation sans titre",
   "Unknown conversation in this folder.": "Conversation inconnue dans ce dossier.",
   "Trust this folder before starting an OpenCode conversation.": "Faites confiance à ce dossier avant de lancer une conversation OpenCode.",
+  "Trust this folder before deleting a conversation.": "Faites confiance à ce dossier avant de supprimer une conversation.",
   "Select a valid conversation before deleting it.": "Sélectionnez une conversation valide avant de la supprimer.",
   "Delete": "Supprimer",
   "Delete \"{0}\"?": "Supprimer « {0} » ?",

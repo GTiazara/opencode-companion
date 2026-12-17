@@ -9,7 +9,7 @@ This community extension is not affiliated with OpenCode.
 
 - VS Code or VSCodium compatible with VS Code API 1.102 or newer.
 - An open, trusted local workspace folder.
-- A local OpenCode service running **stable version 2.3.2 or newer**. Start it
+- A local OpenCode service running **stable version 2.0.0 or newer**. Start it
   before opening the chat:
 
   ```bash
@@ -22,7 +22,7 @@ This community extension is not affiliated with OpenCode.
 
 The extension connects to the existing OpenCode service; it does not start,
 restart or stop it. It uses the official 2.3.2 client. The OpenCode API is
-experimental, so newer service versions are not guaranteed to be compatible;
+experimental, so other service versions are not guaranteed to be compatible;
 only version 2.3.2 has been tested.
 
 ## Usage

@@ -1,0 +1,200 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
+const { createServer } = require("node:http");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { _electron } = require("playwright-core");
+
+const serviceInfo = { version: "2.3.2", pid: process.pid };
+const model = { providerID: "fixture", id: "chat" };
+const sessionID = "ses_fixture";
+const sessionPath = `/api/session/${sessionID}`;
+const permission = { id: "req_fixture", action: "read", resources: ["fixture.txt"] };
+const replyPath = `${sessionPath}/permission/${permission.id}/reply`;
+const partialAnswer = "Partial answer";
+const savedAnswer = `${partialAnswer} completed while disconnected`;
+
+function openCodeFixture() {
+  const requests = [];
+  const streams = new Set();
+  const sessions = [];
+  const messages = [];
+  const permissions = [];
+  const models = [{ ...model, name: "Local test model", enabled: true }];
+  const writeEvent = (stream, type, data) => {
+    stream.write(`data: ${JSON.stringify({ type, data })}\n\n`);
+  };
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    const route = `${request.method} ${url.pathname}`;
+    let payload;
+    if (request.method === "POST") {
+      request.setEncoding("utf8");
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      try {
+        payload = JSON.parse(body);
+      } catch {
+        response.writeHead(400).end("Expected a JSON request");
+        return;
+      }
+    }
+    requests.push({ route, payload });
+    const json = body => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    switch (route) {
+      case "GET /api/info": return json(serviceInfo);
+      case "GET /api/model": return json({ data: models });
+      case "GET /api/model/default": return json({ data: model });
+      case "GET /api/session": return json({ data: sessions, cursor: {} });
+      case "POST /api/session": {
+        const session = { id: sessionID, title: "Test conversation", model: payload.model };
+        sessions.push(session);
+        return json({ data: session });
+      }
+      case `POST ${sessionPath}/prompt`:
+        messages.push({ id: "msg_user", type: "user", text: payload.text });
+        return json({ data: {} });
+      case `GET ${sessionPath}/message`: return json({ data: messages, cursor: {} });
+      case `GET ${sessionPath}/permission`: return json({ data: permissions });
+      case `POST ${replyPath}`:
+        permissions.length = 0;
+        response.writeHead(204).end();
+        return;
+      case "GET /api/event":
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        streams.add(response);
+        response.once("close", () => streams.delete(response));
+        writeEvent(response, "server.connected", {});
+        return;
+      default:
+        response.writeHead(404).end(`Unexpected request: ${route}`);
+    }
+  });
+  return {
+    server, requests, sessions, models, messages, permissions,
+    emit(type, data) {
+      for (const stream of streams) writeEvent(stream, type, data);
+    },
+    disconnect() {
+      for (const stream of streams) stream.end();
+    },
+    count: route => requests.filter(request => request.route === route).length
+  };
+}
+
+test("VS Code sends a prompt, answers a permission request, reconnects, and refreshes the chat", { timeout: 60000 }, async t => {
+  const fixture = openCodeFixture();
+  const root = await mkdtemp(join(tmpdir(), "opencode-companion-e2e-"));
+  const workspace = join(root, "workspace");
+  const profile = join(root, "profile");
+  const state = join(root, "state");
+  let app;
+  try {
+    fixture.server.listen(0, "127.0.0.1");
+    await once(fixture.server, "listening");
+    await Promise.all([mkdir(workspace), mkdir(join(state, "opencode"), { recursive: true }), mkdir(join(profile, "User"), { recursive: true })]);
+    await Promise.all([
+      writeFile(join(state, "opencode", "service.json"), JSON.stringify({
+        ...serviceInfo, id: "test", url: `http://127.0.0.1:${fixture.server.address().port}`
+      })),
+      writeFile(join(profile, "User", "settings.json"), JSON.stringify({
+        "telemetry.telemetryLevel": "off",
+        "update.mode": "none",
+        "workbench.enableExperiments": false,
+        "workbench.startupEditor": "none"
+      }))
+    ]);
+
+    app = await _electron.launch({
+      executablePath: process.env.VSCODE_EXECUTABLE || "/usr/share/code/code",
+      env: { ...process.env, XDG_STATE_HOME: state },
+      args: [
+        workspace, `--extensionDevelopmentPath=${resolve(__dirname, "../..")}`,
+        `--user-data-dir=${profile}`, `--extensions-dir=${join(root, "extensions")}`,
+        "--disable-extensions", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--locale=en"
+      ],
+      timeout: 15000
+    });
+    const window = await app.firstWindow({ timeout: 15000 });
+    window.setDefaultTimeout(10000);
+    const activityBar = window.locator(".activitybar");
+    const chatIcon = activityBar.locator('a[aria-label^="OpenCode Prompt GUI"]');
+    const chat = window.locator("iframe.webview").contentFrame().locator("iframe#active-frame").contentFrame();
+    const input = chat.locator("#input");
+    const status = chat.locator("#status");
+    const chatModels = chat.locator("#models");
+    const chatSessions = chat.locator("#sessions");
+
+    await chatIcon.click();
+    await status.getByText("Connected", { exact: true }).waitFor();
+    await chatModels.getByText("fixture / Local test model", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(fixture.count("GET /api/session"), 1);
+    assert.equal(fixture.count("GET /api/model"), 1);
+
+    await input.fill("Hello from the test window");
+    await input.press("Enter");
+    const transcript = chat.locator("#messages");
+    const alert = chat.locator("#error");
+    await transcript.getByText("Hello from the test window", { exact: true }).or(alert.filter({ hasText: /\S/ })).first().waitFor();
+    assert.equal(await alert.textContent(), "");
+    assert.deepEqual(fixture.requests.filter(({ route }) => route.startsWith("POST ")), [
+      { route: "POST /api/session", payload: { location: { directory: workspace }, model } },
+      { route: `POST ${sessionPath}/prompt`, payload: { text: "Hello from the test window" } }
+    ]);
+
+    fixture.permissions.push(permission);
+    fixture.emit("permission.asked", { sessionID });
+    const request = chat.locator("#permissions section").filter({ hasText: "fixture.txt" });
+    await request.getByRole("button", { name: "Reject" }).click();
+    await request.waitFor({ state: "detached" });
+    assert.deepEqual(fixture.requests.filter(({ route }) => route === `POST ${replyPath}`), [
+      { route: `POST ${replyPath}`, payload: { decision: "reject" } }
+    ]);
+
+    fixture.emit("session.text.delta", { sessionID, assistantMessageID: "msg_answer", ordinal: 0, delta: partialAnswer });
+    await transcript.getByText(partialAnswer, { exact: true }).waitFor();
+    fixture.disconnect();
+    await status.getByText("Disconnected - retrying in 3 seconds", { exact: true }).waitFor();
+    fixture.messages.push({
+      id: "msg_answer", type: "assistant", content: [{ type: "text", text: savedAnswer }]
+    });
+    await status.getByText("Connected", { exact: true }).waitFor();
+    await transcript.getByText(savedAnswer, { exact: true }).waitFor();
+    assert.equal(await transcript.locator("article").count(), 2);
+    assert.equal(fixture.count("GET /api/event"), 2);
+
+    await input.fill("Keep this draft");
+    const listsBeforeHide = fixture.count("GET /api/session");
+    await activityBar.locator('a[aria-label^="Explorer"]').click();
+    await input.waitFor({ state: "hidden" });
+    assert.equal(fixture.count("GET /api/session"), listsBeforeHide);
+    fixture.sessions[0].title = "Renamed outside VS Code";
+    fixture.models[0].name = "Updated test model";
+    await chatIcon.click();
+    await chatSessions.getByText("Renamed outside VS Code", { exact: true }).waitFor({ state: "attached" });
+    await chatModels.getByText("fixture / Updated test model", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await chatSessions.inputValue(), sessionID);
+    assert.equal(await chatModels.inputValue(), JSON.stringify([model.providerID, model.id]));
+    assert.equal(await input.inputValue(), "Keep this draft");
+    await transcript.getByText(savedAnswer, { exact: true }).waitFor();
+    assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 1);
+
+    fixture.models[0].name = "Manually refreshed model";
+    await chat.locator("#refresh").click();
+    await chatModels.getByText("fixture / Manually refreshed model", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 2);
+  } catch (error) {
+    t.diagnostic(`OpenCode fixture requests: ${JSON.stringify(fixture.requests)}`);
+    throw error;
+  } finally {
+    try {
+      await app?.close();
+    } finally {
+      fixture.server.close();
+      fixture.server.closeAllConnections();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
