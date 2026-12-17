@@ -47,13 +47,21 @@ test("the packaged extension connects to a real OpenCode service", { timeout: 90
     await once(service, "spawn");
     serviceClosed = once(service, "close");
     const deadline = Date.now() + 15000;
-    while (!await Service.discover({ file, version: "2.3.2" })) {
+    let endpoint;
+    while (!(endpoint = await Service.discover({ file, version: "2.3.2" }))) {
       if (service.exitCode !== null || service.signalCode !== null) {
         throw new Error(`OpenCode exited before becoming ready (${service.exitCode ?? service.signalCode}).`);
       }
       if (Date.now() >= deadline) throw new Error("OpenCode 2.3.2 did not register a ready service.");
       await delay(200);
     }
+    // Service registration can precede initialization of the workspace's model catalog.
+    const { OpenCode } = await import("@opencode/client");
+    const sdk = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) });
+    const listModels = () => sdk.model.list({
+      location: { directory: workspace }, types: ["chat"]
+    }, { signal: AbortSignal.timeout(15000) });
+    await listModels();
     app = await _electron.launch({
       executablePath: process.env.VSCODE_EXECUTABLE || "/usr/share/code/code",
       env,
@@ -68,7 +76,23 @@ test("the packaged extension connects to a real OpenCode service", { timeout: 90
     const connected = chat.locator("#status").getByText("Connected", { exact: true });
     await connected.or(alert.filter({ hasText: /\S/ })).first().waitFor();
     assert.equal(await alert.textContent(), "");
-    await chat.locator("#models option").filter({ hasNotText: "Loading models..." }).first().waitFor({ state: "attached" });
+    const models = chat.locator("#models option").filter({ hasNotText: "Loading models..." }).first();
+    await models.or(alert.filter({ hasText: /\S/ })).first().waitFor({ state: "attached" });
+    assert.equal(await alert.textContent(), "");
+    const catalog = await listModels();
+    const expected = catalog.data.filter(model => model.enabled).map(model => `${model.providerID} / ${model.name}`);
+    const displayed = await chat.locator('#models option:not([value=""])').allTextContents();
+    assert.deepEqual(displayed.sort(), expected.sort());
+    await chat.locator("#mode-build[aria-pressed=true]").waitFor();
+    await chat.locator("#mode-plan").click();
+    await chat.locator("#mode-plan[aria-pressed=true]").waitFor();
+    await chat.locator("#new").click();
+    await chat.locator("#conversation-title").filter({ hasNotText: "New conversation" }).waitFor();
+    const { data: [session] } = await sdk.session.list({ directory: workspace, limit: 1 });
+    assert.equal(session?.agent, "plan");
+    await chat.locator("#mode-build").click();
+    await chat.locator("#mode-build[aria-pressed=true]").waitFor();
+    assert.equal((await sdk.session.get({ sessionID: session.id })).agent, "build");
     assert.equal(await alert.textContent(), "");
   } catch (error) {
     if (error.stdout || error.stderr) t.diagnostic(`${error.stdout ?? ""}\n${error.stderr ?? ""}`);
@@ -80,7 +104,12 @@ test("the packaged extension connects to a real OpenCode service", { timeout: 90
       try {
         if (serviceClosed) {
           service.kill();
-          await serviceClosed;
+          const forceStop = setTimeout(() => service.kill("SIGKILL"), 3000);
+          try {
+            await serviceClosed;
+          } finally {
+            clearTimeout(forceStop);
+          }
         }
       } finally {
         await rm(root, { recursive: true, force: true });

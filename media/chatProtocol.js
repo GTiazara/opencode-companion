@@ -21,20 +21,23 @@
 
   const incoming = {
     ready: { sessionID: optional(string) }, refresh: empty, new: empty,
-    select: session, delete: session, stop: session,
+    select: session, delete: session, stop: session, rename: session,
     retry: { ...session, messageID: string }, model: { ...session, modelKey: string },
+    agent: { ...session, agentName: string },
     send: text, copy: text, openLink: { url: string },
     permission: { requestID: string, decision: oneOf("once", "reject") }
   };
   const outgoing = {
     status: { message: string }, error: { message: string },
     sessions: { sessions: array(shape({ id: string, title: string })), truncated: boolean },
+    agents: { agents: array(shape({ name: string, label: string, description: optional(string) })) },
     models: { models: array(shape({ id: string, key: string, providerID: string, name: string })) },
     modelSelection: { key: string, label: string },
+    agentSelection: { name: string, label: string },
     permissions: { permissions: array(shape({
       id: string, action: string, resources: array(string), message: optional(value => value === null || string(value))
     })) },
-    selected: session, deleted: session,
+    selected: { ...session, title: string }, deleted: session, renamed: { ...session, title: string },
     messages: { ...session, messages: array(chatMessage), retryID: optional(string) },
     activity: { ...session, id: string, part, append: optional(boolean) },
     execution: { ...session, stopping: boolean, canStop: boolean, execution: optional(shape({
@@ -42,7 +45,8 @@
       started: optional(Number.isFinite), ended: optional(Number.isFinite), detail: optional(string)
     })) },
     sent: { ...session, ...text, retry: boolean },
-    modelChanged: empty, modelChangeFailed: empty, deleteFinished: empty, sendFailed: empty, copied: empty
+    modelChanged: empty, modelChangeFailed: empty, agentChanged: empty, agentChangeFailed: empty,
+    deleteFinished: empty, renameFinished: empty, sendFailed: empty, copied: empty
   };
   const check = (variants, value) => typeof value?.type === "string" && Object.hasOwn(variants, value.type) &&
     shape(variants[value.type])(value);

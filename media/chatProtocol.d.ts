@@ -10,13 +10,15 @@ export type Execution = {
   started?: number; ended?: number; detail?: string;
 };
 type Session = { sessionID: string };
+export type Agent = { name: string; label: string; description?: string };
 
 export type Incoming =
   | { type: "ready"; sessionID?: string }
   | { type: "refresh" | "new" }
-  | ({ type: "select" | "delete" | "stop" } & Session)
+  | ({ type: "select" | "delete" | "stop" | "rename" } & Session)
   | ({ type: "retry"; messageID: string } & Session)
   | ({ type: "model"; modelKey: string } & Session)
+  | ({ type: "agent"; agentName: string } & Session)
   | { type: "send" | "copy"; text: string }
   | { type: "openLink"; url: string }
   | { type: "permission"; requestID: string; decision: "once" | "reject" };
@@ -24,15 +26,20 @@ export type Incoming =
 export type Outgoing =
   | { type: "status" | "error"; message: string }
   | { type: "sessions"; sessions: { id: string; title: string }[]; truncated: boolean }
+  | { type: "agents"; agents: Agent[] }
   | { type: "models"; models: { key: string; name: string; id: string; providerID: string }[] }
   | { type: "modelSelection"; key: string; label: string }
+  | { type: "agentSelection"; name: string; label: string }
   | { type: "permissions"; permissions: { id: string; action: string; resources: string[]; message?: string | null }[] }
-  | ({ type: "selected" | "deleted" } & Session)
+  | ({ type: "selected"; title: string } & Session)
+  | ({ type: "deleted" } & Session)
+  | ({ type: "renamed"; title: string } & Session)
   | ({ type: "messages"; messages: ChatMessage[]; retryID?: string } & Session)
   | ({ type: "activity"; id: string; part: Part; append?: boolean } & Session)
   | ({ type: "execution"; execution?: Execution; stopping: boolean; canStop: boolean } & Session)
   | ({ type: "sent"; text: string; retry: boolean } & Session)
-  | { type: "modelChanged" | "modelChangeFailed" | "deleteFinished" | "sendFailed" | "copied" };
+  | { type: "modelChanged" | "modelChangeFailed" | "agentChanged" | "agentChangeFailed" |
+      "deleteFinished" | "renameFinished" | "sendFailed" | "copied" };
 
 export function isIncoming(value: unknown): value is Incoming;
 export function isOutgoing(value: unknown): value is Outgoing;

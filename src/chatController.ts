@@ -16,13 +16,18 @@ export class Chat {
   private sessionID?: string;
   private sessions = new Set<string>();
   private readonly sessionTitles = new Map<string, string>();
+  private readonly sessionAgents = new Map<string, string | undefined>();
   private sessionsEpoch = 0;
   private readonly sessionModels = new Map<string, ModelRef | undefined>();
   private readonly executions = new Map<string, Execution>();
   private readonly stopping = new Set<string>();
   private models = new Map<string, ModelRef>();
+  private agents = new Map<string, string | undefined>();
   private defaultModel?: ModelRef;
   private selectedModel?: ModelRef;
+  private defaultAgent?: string;
+  private selectedAgent?: string;
+  private agentsSupported = true;
   private refreshVersion = 0;
   private permissionVersion = 0;
   private disposed = false;
@@ -30,6 +35,7 @@ export class Chat {
   private initialSessionID?: string;
   private lastPrompt?: { sessionID: string; id: string; text: string };
   private sending = false;
+  private changingAgent = false;
   private refreshing?: Promise<void>;
   private readonly messageListener: vscode.Disposable;
 
@@ -46,6 +52,10 @@ export class Chat {
         if (message.type === "model") {
           this.postModelSelection();
           this.post({ type: "modelChangeFailed" });
+        }
+        if (message.type === "agent") {
+          this.postAgentSelection();
+          this.post({ type: "agentChangeFailed" });
         }
       });
     });
@@ -82,7 +92,11 @@ export class Chat {
       if (this.disposed) return;
       void this.events().catch(error => this.error(error));
     }
-    await Promise.all([this.listSessions(), this.listModels()]);
+    await Promise.all([this.listSessions(), this.listModels(), this.listAgents()]);
+    if (this.sessionID) {
+      this.selectedAgent = this.sessionAgents.get(this.sessionID) ?? this.defaultAgent;
+      this.postAgentSelection();
+    }
     const initialSessionID = this.initialSessionID;
     this.initialSessionID = undefined;
     if (!this.sessionID && initialSessionID && this.sessions.has(initialSessionID) && !this.disposed) {
@@ -114,14 +128,52 @@ export class Chat {
     this.sessions = new Set(result.data.map(session => session.id));
     this.sessionTitles.clear();
     this.sessionModels.clear();
+    this.sessionAgents.clear();
     for (const session of result.data) {
       this.sessionModels.set(session.id, session.model);
+      this.sessionAgents.set(session.id, session.agent);
       this.sessionTitles.set(session.id, session.title || vscode.l10n.t("Untitled conversation"));
     }
     this.post({
       type: "sessions",
       sessions: result.data.map(session => ({ id: session.id, title: session.title || vscode.l10n.t("Untitled conversation") })),
       truncated: Boolean(result.cursor.next)
+    });
+  }
+
+  private async listAgents(): Promise<void> {
+    let result;
+    try {
+      result = await this.getClient().listAgents();
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "ClientError" && error.cause &&
+          typeof error.cause === "object" && "status" in error.cause && error.cause.status === 404)) throw error;
+      this.agentsSupported = false;
+      this.agents.clear();
+      this.defaultAgent = undefined;
+      this.selectedAgent = undefined;
+      this.error(new Error(vscode.l10n.t("Agent selection is not supported by this OpenCode service.")));
+      this.post({ type: "agents", agents: [] });
+      this.postAgentSelection();
+      return;
+    }
+    this.agentsSupported = true;
+    const agents = result.data.filter(agent => !agent.hidden && agent.mode !== "subagent")
+      .map(agent => ({ name: agent.id, label: agent.name, description: agent.description }));
+    this.agents = new Map(agents.map(agent => [agent.name, agent.label]));
+    this.defaultAgent = this.agents.has("build") ? "build" : undefined;
+    if (!this.selectedAgent || !this.agents.has(this.selectedAgent)) this.selectedAgent = this.defaultAgent;
+    this.post({ type: "agents", agents });
+    this.postAgentSelection();
+  }
+
+  private postAgentSelection(): void {
+    const name = this.selectedAgent ?? "";
+    this.post({
+      type: "agentSelection",
+      name,
+      label: this.agents.get(name) ?? (name || (this.agents.size
+        ? vscode.l10n.t("Default agent") : vscode.l10n.t("No agent available")))
     });
   }
 
@@ -231,8 +283,10 @@ export class Chat {
     this.sessionID = sessionID;
     this.lastPrompt = undefined;
     this.selectedModel = this.sessionModels.get(sessionID) ?? this.defaultModel;
-    this.post({ type: "selected", sessionID });
+    this.selectedAgent = this.sessionAgents.get(sessionID) ?? this.defaultAgent;
+    this.post({ type: "selected", sessionID, title: this.sessionTitles.get(sessionID) ?? vscode.l10n.t("Untitled conversation") });
     this.postModelSelection();
+    this.postAgentSelection();
     this.postExecution(sessionID);
     await this.refreshSession(sessionID);
   }
@@ -246,7 +300,7 @@ export class Chat {
       await this.refresh();
     } else if (message.type === "new") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before starting an OpenCode conversation."));
-      const session = await this.getClient().createSession(this.selectedModel);
+      const session = await this.getClient().createSession(this.selectedModel, this.agentsSupported ? this.selectedAgent : undefined);
       await this.listSessions();
       await this.select(session.id);
     } else if (message.type === "select") {
@@ -255,8 +309,8 @@ export class Chat {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before deleting a conversation."));
         const sessionID = message.sessionID;
-        if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
-          throw new Error(vscode.l10n.t("Select a valid conversation before deleting it."));
+        if (!this.sessions.has(sessionID)) {
+          throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
         }
         const title = this.sessionTitles.get(sessionID) || vscode.l10n.t("Untitled conversation");
         const deleteLabel = vscode.l10n.t("Delete");
@@ -266,14 +320,15 @@ export class Chat {
           deleteLabel
         );
         if (choice !== deleteLabel || this.disposed) return;
-        if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
-          throw new Error(vscode.l10n.t("The selected conversation changed; deletion was cancelled."));
+        if (!this.sessions.has(sessionID)) {
+          throw new Error(vscode.l10n.t("The conversation is no longer in the history; deletion was cancelled."));
         }
         await this.getClient().removeSession(sessionID);
         this.sessionsEpoch++;
         this.sessions.delete(sessionID);
         this.sessionTitles.delete(sessionID);
         this.sessionModels.delete(sessionID);
+        this.sessionAgents.delete(sessionID);
         this.executions.delete(sessionID);
         if (this.sessionID === sessionID) {
           this.sessionID = undefined;
@@ -310,7 +365,7 @@ export class Chat {
       let sessionID: string;
       try {
         if (!this.sessionID) {
-          const session = await this.getClient().createSession(this.selectedModel);
+          const session = await this.getClient().createSession(this.selectedModel, this.agentsSupported ? this.selectedAgent : undefined);
           await this.listSessions();
           await this.select(session.id);
         }
@@ -371,6 +426,56 @@ export class Chat {
       if (!sessionID) throw new Error(vscode.l10n.t("No conversation selected."));
       await this.getClient().replyPermission(sessionID, message.requestID, message.decision);
       await this.refreshPermissions(sessionID);
+    } else if (message.type === "agent") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before changing agents."));
+      if (!this.agentsSupported || !this.agents.has(message.agentName)) {
+        throw new Error(vscode.l10n.t("This agent is no longer available. Refresh the list."));
+      }
+      if (message.sessionID !== (this.sessionID ?? "")) {
+        throw new Error(vscode.l10n.t("The conversation changed. Select the agent again."));
+      }
+      if (this.changingAgent) throw new Error(vscode.l10n.t("An agent change is already in progress."));
+      const sessionID = this.sessionID;
+      if (this.sending || (sessionID && (isRunning(this.executions.get(sessionID)) || this.stopping.has(sessionID)))) {
+        throw new Error(vscode.l10n.t("Stop the response before changing agents."));
+      }
+      this.changingAgent = true;
+      try {
+        if (sessionID) await this.getClient().switchAgent(sessionID, message.agentName);
+        if (sessionID && this.sessions.has(sessionID)) this.sessionAgents.set(sessionID, message.agentName);
+        if (sessionID === this.sessionID) {
+          this.selectedAgent = message.agentName;
+          this.postAgentSelection();
+        }
+        this.post({ type: "agentChanged" });
+      } finally {
+        this.changingAgent = false;
+      }
+    } else if (message.type === "rename") {
+      try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before renaming a conversation."));
+        const sessionID = this.sessionID;
+        if (!sessionID || message.sessionID !== sessionID || !this.sessions.has(sessionID)) {
+          throw new Error(vscode.l10n.t("Select a valid conversation before renaming it."));
+        }
+        const title = await vscode.window.showInputBox({
+          value: this.sessionTitles.get(sessionID) ?? "",
+          prompt: vscode.l10n.t("Enter a new conversation title."),
+          placeHolder: vscode.l10n.t("Conversation title"),
+          validateInput: value => value.trim() ? undefined : vscode.l10n.t("Conversation title cannot be empty.")
+        });
+        if (title === undefined) return;
+        const trimmed = title.trim();
+        if (!trimmed) throw new Error(vscode.l10n.t("Conversation title cannot be empty."));
+        if (sessionID !== this.sessionID) {
+          throw new Error(vscode.l10n.t("The conversation changed; renaming was cancelled."));
+        }
+        await this.getClient().renameSession(sessionID, trimmed);
+        this.sessionTitles.set(sessionID, trimmed);
+        this.post({ type: "renamed", sessionID, title: trimmed });
+      } finally {
+        this.post({ type: "renameFinished" });
+      }
     }
   }
 
@@ -417,12 +522,16 @@ export class Chat {
                     (event.type === "session.status" && event.data.status.type === "idle")) && isRunning(previous)) {
           this.setExecution(sessionID, { state: "finished", started: previous?.started, ended: event.created ?? Date.now() });
         }
+        if (event.type === "session.agent.selected") this.sessionAgents.set(sessionID, event.data.agent);
         if (sessionID !== this.sessionID) continue;
         if (activity) this.post({ type: "activity", sessionID, ...activity });
         if (event.type === "session.model.selected") {
           this.sessionModels.set(sessionID, event.data.model);
           this.selectedModel = event.data.model;
           this.postModelSelection();
+        } else if (event.type === "session.agent.selected") {
+          this.selectedAgent = event.data.agent;
+          this.postAgentSelection();
         } else if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" ||
                    event.type === "session.execution.failed" || event.type === "session.inbox.delivered" || event.type === "session.idle" ||
                    (event.type === "session.status" && event.data.status.type === "idle")) {

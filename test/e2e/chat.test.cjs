@@ -11,6 +11,7 @@ const serviceInfo = { version: "2.3.2", pid: process.pid };
 const model = { providerID: "fixture", id: "chat" };
 const sessionID = "ses_fixture";
 const sessionPath = `/api/session/${sessionID}`;
+const otherSessionID = "ses_history";
 const permission = { id: "req_fixture", action: "read", resources: ["fixture.txt"] };
 const replyPath = `${sessionPath}/permission/${permission.id}/reply`;
 const partialAnswer = "Partial answer";
@@ -35,6 +36,10 @@ function openCodeFixture() {
   const messages = [];
   const permissions = [];
   let running = false;
+  const agents = [
+    { id: "build", name: "Build", description: "Implement changes", mode: "primary", hidden: false },
+    { id: "plan", name: "Plan", description: "Plan the work", mode: "primary", hidden: false }
+  ];
   const models = [{ ...model, name: "Local test model", enabled: true }];
   const writeEvent = (stream, type, data) => {
     stream.write(`data: ${JSON.stringify({ type, data })}\n\n`);
@@ -43,7 +48,7 @@ function openCodeFixture() {
     const url = new URL(request.url, "http://localhost");
     const route = `${request.method} ${url.pathname}`;
     let payload;
-    if (request.method === "POST") {
+    if (request.method === "POST" || request.method === "PATCH") {
       request.setEncoding("utf8");
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -60,12 +65,29 @@ function openCodeFixture() {
       case "GET /api/info": return json(serviceInfo);
       case "GET /api/model": return json({ data: models });
       case "GET /api/model/default": return json({ data: model });
+      case "GET /api/agent": return json({ data: agents });
       case "GET /api/session": return json({ data: sessions, cursor: {} });
       case "GET /api/session/active": return json({ data: running ? { [sessionID]: { type: "running" } } : {} });
       case "POST /api/session": {
-        const session = { id: sessionID, title: "Test conversation", model: payload.model };
+        const session = { id: sessionID, title: "Test conversation", model: payload.model, agent: payload.agent };
         sessions.push(session);
         return json({ data: session });
+      }
+      case `POST ${sessionPath}/agent`:
+        sessions[0].agent = payload.agent;
+        for (const stream of streams) writeEvent(stream, "session.agent.selected", { sessionID, agent: payload.agent });
+        response.writeHead(204).end();
+        return;
+      case `PATCH ${sessionPath}`:
+        sessions[0].title = payload.title;
+        response.writeHead(204).end();
+        return;
+      case `DELETE /api/session/${otherSessionID}`: {
+        const index = sessions.findIndex(session => session.id === otherSessionID);
+        if (index < 0) return response.writeHead(404).end();
+        sessions.splice(index, 1);
+        response.writeHead(204).end();
+        return;
       }
       case `POST ${sessionPath}/prompt`:
         messages.push({ id: `msg_user_${messages.length}`, type: "user", text: payload.text });
@@ -126,6 +148,7 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
         "update.mode": "none",
         "workbench.enableExperiments": false,
         "workbench.startupEditor": "none",
+        "window.dialogStyle": "custom",
         "workbench.colorTheme": process.env.VSCODE_TEST_THEME || "Dark Modern"
       }))
     ]);
@@ -148,7 +171,8 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     const input = chat.locator("#input");
     const status = chat.locator("#status");
     const chatModels = chat.locator("#models");
-    const chatSessions = chat.locator("#sessions");
+    const conversationTitle = chat.locator("#conversation-title");
+    const agentPicker = chat.locator("#agent-picker");
 
     try {
       // The first click also waits for VS Code to register the view container.
@@ -162,7 +186,20 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     }
     await status.getByText("Connected", { exact: true }).waitFor();
     await chatModels.getByText("fixture / Local test model", { exact: true }).waitFor({ state: "attached" });
+    assert.ok(await chat.locator("#form #models").count());
+    await chat.locator("#agent-name").getByText("Build", { exact: true }).waitFor();
+    await chat.locator("#history-button").click();
+    await chat.locator("#history-menu[open]").waitFor();
+    await chat.locator("#more-button").press("Enter");
+    await chat.locator("#more-menu[open]").waitFor();
+    assert.equal(await chat.locator("#history-menu[open]").count(), 0);
+    await agentPicker.click();
+    await chat.locator("#agent-menu[open]").waitFor();
+    assert.equal(await chat.locator("#more-menu[open]").count(), 0);
+    await chat.locator("#agent-list").getByRole("option", { name: /Plan/ }).click();
+    await chat.locator("#form #mode-plan[aria-pressed=true]").waitFor();
     assert.equal(fixture.count("GET /api/session"), 1);
+    assert.equal(fixture.count("GET /api/agent"), 1);
     assert.equal(fixture.count("GET /api/model"), 1);
 
     await input.fill("Hello from the test window");
@@ -172,7 +209,7 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await transcript.getByText("Hello from the test window", { exact: true }).or(alert.filter({ hasText: /\S/ })).first().waitFor();
     assert.equal(await alert.textContent(), "");
     assert.deepEqual(fixture.requests.filter(({ route }) => route.startsWith("POST ")), [
-      { route: "POST /api/session", payload: { location: { directory: workspace }, model } },
+      { route: "POST /api/session", payload: { location: { directory: workspace }, model, agent: "plan" } },
       { route: `POST ${sessionPath}/prompt`, payload: { text: "Hello from the test window" } }
     ]);
 
@@ -226,11 +263,15 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await chat.locator("#execution-time").getByText(/^Duration:/).waitFor();
     assert.equal(await transcript.locator("article").count(), 2);
     assert.equal(fixture.count("GET /api/event"), 2);
-    await stop.click();
+    await input.press("Escape");
     await chat.locator("#execution-status").getByText("Interrupted", { exact: true }).waitFor();
     await chat.getByRole("button", { name: "Send", exact: true }).waitFor();
     await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
     assert.equal(fixture.count(`POST ${sessionPath}/interrupt`), 1);
+    await chat.locator("#form #mode-build").click();
+    await chat.locator("#agent-name").getByText("Build", { exact: true }).waitFor();
+    await chat.locator("#form #mode-build[aria-pressed=true]").waitFor();
+    assert.equal(fixture.count(`POST ${sessionPath}/agent`), 1);
     const markdown = transcript.locator(".markdown");
     await markdown.locator("strong").getByText("Formatted", { exact: true }).waitFor({ state: "attached" });
     assert.equal(await markdown.getByRole("link").count(), 1);
@@ -254,20 +295,47 @@ test("the chat restores and stops a turn, renders Markdown safely, then copies a
     await input.waitFor({ state: "hidden" });
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide);
     fixture.sessions[0].title = "Renamed outside VS Code";
+    fixture.sessions.push({ id: otherSessionID, title: "Older conversation", model });
     fixture.models[0].name = "Updated test model";
     await chatIcon.click();
-    await chatSessions.getByText("Renamed outside VS Code", { exact: true }).waitFor({ state: "attached" });
+    await conversationTitle.getByText("Renamed outside VS Code", { exact: true }).waitFor({ state: "attached" });
     await chatModels.getByText("fixture / Updated test model", { exact: true }).waitFor({ state: "attached" });
-    assert.equal(await chatSessions.inputValue(), sessionID);
+    assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
     assert.equal(await chatModels.inputValue(), JSON.stringify([model.providerID, model.id]));
     assert.equal(await input.inputValue(), "Keep this draft");
     await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 1);
+    await chat.locator("#history-button").click();
+    await chat.getByRole("menuitem", { name: "Renamed outside VS Code", exact: true }).click();
+    assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
 
     fixture.models[0].name = "Manually refreshed model";
+    await chat.locator("#more-button").click();
+    await chat.getByRole("menuitem", { name: "Rename conversation" }).waitFor();
+    await chat.getByRole("menuitem", { name: "Delete selected conversation" }).waitFor();
     await chat.locator("#refresh").click();
     await chatModels.getByText("fixture / Manually refreshed model", { exact: true }).waitFor({ state: "attached" });
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 2);
+
+    await chat.locator("#history-button").click();
+    const history = chat.locator("#history-list");
+    assert.equal(await history.getByRole("menuitem", { name: /^Delete conversation: / }).count(), 2);
+    const remove = history.getByRole("menuitem", { name: "Delete conversation: Older conversation", exact: true });
+    const dialog = window.locator(".monaco-dialog-box");
+    const removeRoute = `DELETE /api/session/${otherSessionID}`;
+    await remove.press("Enter");
+    await dialog.getByText('Delete "Older conversation"?', { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(fixture.count(removeRoute), 0);
+    await remove.click();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await remove.waitFor({ state: "detached" });
+    assert.equal(fixture.count(removeRoute), 1);
+    assert.equal(fixture.count(`GET /api/session/${otherSessionID}/message`), 0);
+    await history.getByRole("menuitem", { name: "Renamed outside VS Code", exact: true }).waitFor();
+    assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
+    await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
+    await input.press("Escape");
 
     await chat.getByRole("button", { name: "Retry last request" }).click();
     await stop.waitFor();

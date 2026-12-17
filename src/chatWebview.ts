@@ -43,13 +43,24 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     connecting: vscode.l10n.t("Connecting..."),
     newConversation: vscode.l10n.t("New conversation"),
     refresh: vscode.l10n.t("Refresh conversations and models"),
-    refreshShort: vscode.l10n.t("Refresh"),
     deleteConversation: vscode.l10n.t("Delete selected conversation"),
-    conversation: vscode.l10n.t("Conversation"),
+    deleteFromHistory: vscode.l10n.t("Delete conversation: {0}", "{0}"),
     history: vscode.l10n.t("Conversation history"),
     historyLimit: vscode.l10n.t("The 100 most recent conversations are shown."),
+    emptyHistory: vscode.l10n.t("No conversations yet."),
+    more: vscode.l10n.t("More conversation actions"),
+    rename: vscode.l10n.t("Rename conversation"),
+    renamePrompt: vscode.l10n.t("Enter a new conversation title."),
+    renamePlaceholder: vscode.l10n.t("Conversation title"),
     model: vscode.l10n.t("Model"),
     loadingModels: vscode.l10n.t("Loading models..."),
+    agent: vscode.l10n.t("Agent"),
+    noAgent: vscode.l10n.t("No agent available"),
+    loadingAgents: vscode.l10n.t("Loading agents..."),
+    noAgents: vscode.l10n.t("No agents available"),
+    build: vscode.l10n.t("Build"),
+    plan: vscode.l10n.t("Plan"),
+    agentMode: vscode.l10n.t("Agent mode"),
     permissions: vscode.l10n.t("Permissions"),
     welcome: vscode.l10n.t("Ready to help"),
     welcomeDetail: vscode.l10n.t("Ask a question, explore your code, or describe a task."),
@@ -89,18 +100,27 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
   return `<!doctype html><html lang="${language()}"><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
     <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${style}"></head>
-    <body><header><div class="heading"><div class="brand"><span class="brand-mark" aria-hidden="true">&lt;/&gt;</span>
-    <div><strong>OpenCode Prompt GUI</strong><div class="status-line"><span class="status-dot" aria-hidden="true"></span>
-    <span id="status" role="status">${escapeHtml(text.connecting)}</span></div></div></div>
-    <div class="actions"><button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
-    <button id="refresh" class="icon-button" title="${escapeHtml(text.refresh)}" aria-label="${escapeHtml(text.refreshShort)}">&#x21bb;</button>
-    <button id="delete" class="icon-button" title="${escapeHtml(text.deleteConversation)}" aria-label="${escapeHtml(text.deleteConversation)}" disabled>
-    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg></button></div></div>
-    <label class="model-label" for="sessions">${escapeHtml(text.conversation)}</label>
-    <select id="sessions" aria-label="${escapeHtml(text.history)}"><option value="">${escapeHtml(text.newConversation)}</option></select>
-    <div id="history-note" class="history-note" hidden>${escapeHtml(text.historyLimit)}</div>
-    <label class="model-label" for="models">${escapeHtml(text.model)}</label>
-    <select id="models" aria-label="${escapeHtml(text.model)}" disabled><option value="">${escapeHtml(text.loadingModels)}</option></select></header>
+    <body><header><div class="heading">
+    <div class="conversation-heading"><strong id="conversation-title">${escapeHtml(text.newConversation)}</strong>
+    <div class="status-line"><span class="status-dot" aria-hidden="true"></span><span id="status" role="status">${escapeHtml(text.connecting)}</span></div></div>
+    <div class="actions">
+    <details id="history-menu" class="popover" name="chat-menu"><summary id="history-button" class="icon-button" title="${escapeHtml(text.history)}" aria-label="${escapeHtml(text.history)}">
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></summary>
+    <div class="popover-menu history-list" role="menu" id="history-list">
+    <div id="history-note" class="history-note" hidden>${escapeHtml(text.historyLimit)}</div></div></details>
+    <template id="history-delete-icon">
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></template>
+    <button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
+    <details id="more-menu" class="popover" name="chat-menu"><summary id="more-button" class="icon-button" title="${escapeHtml(text.more)}" aria-label="${escapeHtml(text.more)}">&#x22ef;</summary>
+    <div class="popover-menu" role="menu">
+    <button id="rename" class="menu-item" role="menuitem" disabled>${escapeHtml(text.rename)}</button>
+    <button id="refresh" class="menu-item" role="menuitem">${escapeHtml(text.refresh)}</button>
+    <button id="delete" class="menu-item" role="menuitem" disabled>${escapeHtml(text.deleteConversation)}</button>
+    </div></details></div></div>
+    <div class="toolbar-row"><details id="agent-menu" class="agent-menu" name="chat-menu">
+    <summary id="agent-picker" class="agent-picker" title="${escapeHtml(text.agent)}" aria-label="${escapeHtml(text.agent)}">
+    <span class="agent-icon" aria-hidden="true">&#x2726;</span><span id="agent-name">${escapeHtml(text.loadingAgents)}</span><span class="agent-chevron" aria-hidden="true">&#x2304;</span></summary>
+    <div id="agent-list" class="popover-menu" role="listbox" aria-label="${escapeHtml(text.agent)}"></div></details></div></header>
     <div id="error" role="alert"></div><section id="permissions" aria-label="${escapeHtml(text.permissions)}"></section>
     <main id="messages" aria-live="polite" tabindex="-1"></main>
     <button id="jump" class="transcript-button" type="button" hidden>${escapeHtml(text.jump)}</button>
@@ -108,7 +128,12 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <div id="execution" class="execution-line" hidden><span id="execution-status" role="status"></span> <span id="execution-time"></span></div>
     <div id="welcome" class="welcome"><div class="welcome-icon" aria-hidden="true">&lt;/&gt;</div><strong>${escapeHtml(text.welcome)}</strong>
     <p>${escapeHtml(text.welcomeDetail)}</p></div>
-    <form id="form"><textarea id="input" aria-label="${escapeHtml(text.message)}" placeholder="${escapeHtml(text.placeholder)}" rows="3" required></textarea>
+    <form id="form">
+    <textarea id="input" aria-label="${escapeHtml(text.message)}" placeholder="${escapeHtml(text.placeholder)}" rows="3" required></textarea>
+    <div class="composer-options"><div class="agent-modes" role="group" aria-label="${escapeHtml(text.agentMode)}">
+    <button id="mode-build" class="transcript-button" type="button" aria-pressed="false" hidden>${escapeHtml(text.build)}</button>
+    <button id="mode-plan" class="transcript-button" type="button" aria-pressed="false" hidden>${escapeHtml(text.plan)}</button></div>
+    <select id="models" aria-label="${escapeHtml(text.model)}" disabled><option value="">${escapeHtml(text.loadingModels)}</option></select></div>
     <div class="composer-footer"><span>${escapeHtml(text.sendHint)}<br>${escapeHtml(text.newlineHint)}</span>
     <button id="retry" class="transcript-button" type="button" hidden>${escapeHtml(text.retry)}</button>
     <button id="submit" type="submit">${escapeHtml(text.send)}</button>

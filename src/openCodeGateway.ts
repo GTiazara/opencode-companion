@@ -29,6 +29,10 @@ export class OpenCodeGateway {
     return Promise.all([this.sdk.model.list({ location, types: ["chat"] }), this.sdk.model.default({ location })]);
   }
 
+  listAgents() {
+    return this.sdk.agent.list({ location: { directory: this.directory } });
+  }
+
   listMessages(sessionID: string, cursor?: string) {
     return this.sdk.message.list(cursor ? { sessionID, cursor } : { sessionID, limit: 100, order: "asc" });
   }
@@ -46,8 +50,12 @@ export class OpenCodeGateway {
     }
   }
 
-  createSession(model?: ModelRef) { return this.sdk.session.create({ location: { directory: this.directory }, model }); }
+  createSession(model?: ModelRef, agent?: string) {
+    return this.sdk.session.create({ location: { directory: this.directory }, model, agent });
+  }
   removeSession(sessionID: string) { return this.sdk.session.remove({ sessionID }); }
+  renameSession(sessionID: string, title: string) { return this.sdk.session.update({ sessionID, title }); }
+  switchAgent(sessionID: string, agent: string) { return this.sdk.session.switchAgent({ sessionID, agent }); }
   prompt(sessionID: string, text: string) { return this.sdk.session.prompt({ sessionID, text }); }
   interrupt(sessionID: string) { return this.sdk.session.interrupt({ sessionID }); }
   switchModel(sessionID: string, model: ModelRef) { return this.sdk.session.switchModel({ sessionID, model }); }

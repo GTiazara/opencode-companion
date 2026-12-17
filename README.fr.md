@@ -7,33 +7,70 @@ VSCodium. Cette extension communautaire n'est pas affiliée à OpenCode.
 
 ## Prérequis
 
-- VS Code ou VSCodium compatible avec l'API VS Code 1.102 ou supérieure.
-- Un dossier de travail local ouvert et marqué comme fiable.
-- Un service OpenCode local en version **stable 2.0.0 ou supérieure**, démarré
-  avant d'ouvrir le chat :
+**L'extension seule ne suffit pas.** Installez le CLI OpenCode (version
+stable 2.0.0 ou supérieure) et démarrez son service local. L'extension ne
+démarre, ne redémarre et n'arrête pas ce service. Utilisez VS Code ou VSCodium
+compatible avec l'API VS Code 1.102 ou supérieure.
 
-  ```bash
-  opencode service start
-  ```
+### 1. Installer le CLI OpenCode
 
-- Un modèle et, si nécessaire, un compte ou une clé configurés dans OpenCode.
-  Pour connecter un fournisseur, utilisez `opencode auth login` dans un
-  terminal. Ne partagez jamais vos clés dans le chat.
+Si OpenCode est déjà installé, passez à l'étape 2. Sinon, choisissez **une seule**
+méthode dans la [documentation officielle d'OpenCode](https://opencode.ai/docs/#cli) :
 
-L'extension utilise le service OpenCode existant et ne le démarre, ne le
-redémarre et ne l'arrête pas. Elle utilise le client officiel 2.3.2. L'API étant
-expérimentale, les autres versions du service ne sont pas garanties
-compatibles ; seule la version 2.3.2 a été testée.
+| Méthode | Commande à exécuter dans un terminal |
+| --- | --- |
+| Script officiel (Bash) | `curl -fsSL https://opencode.ai/v2/install \| bash` |
+| npm | `npm install -g @opencode/cli` |
+| Homebrew | `brew install anomalyco/tap/opencode-v2` |
+| Bun | `bun install -g --trust @opencode/cli` |
+
+Sous Windows, téléchargez le binaire autonome depuis la documentation
+officielle et ajoutez le dossier contenant `opencode.exe` au `PATH`.
+
+### 2. Vérifier la version et le service
+
+Dans VS Code ou VSCodium, ouvrez **Terminal → Nouveau terminal**, puis exécutez :
+
+```bash
+opencode --version
+opencode service status
+```
+
+Si `opencode` est introuvable, vérifiez le `PATH` et relancez l'éditeur.
+Si la version est 1.x, installez la v2. L'API est expérimentale : seule la
+version 2.3.2 du service a été testée avec le client officiel 2.3.2.
+
+Si le service est arrêté, démarrez-le dans ce même terminal et vérifiez son état :
+
+```bash
+opencode service start
+opencode service status
+```
+
+Le service fonctionne en arrière-plan. Une fois qu'il est actif, vous pouvez
+fermer le terminal et ouvrir ou rouvrir le panneau de chat.
+
+### 3. Configurer un modèle
+
+Choisissez un modèle disponible dans OpenCode. Si son fournisseur exige un
+compte ou une clé API, exécutez `opencode auth login` dans un terminal et
+suivez les instructions. Ne partagez jamais vos clés dans le chat.
 
 ## Utilisation
 
 1. Installez l'extension et ouvrez un dossier local fiable.
 2. Cliquez sur **OpenCode Prompt GUI** dans la barre latérale, ou lancez
    **OpenCode Prompt GUI: ouvrir le chat** depuis la palette de commandes.
-3. Choisissez un modèle et envoyez votre message. Entrée envoie le message ;
-   Maj+Entrée ajoute une ligne. Le bouton **+** crée une conversation.
-4. Retrouvez les conversations dans la liste en haut du panneau. Pour en
-   supprimer une, sélectionnez-la, cliquez sur la corbeille et confirmez.
+3. Choisissez un agent depuis le bouton en haut du panneau. Les raccourcis
+   **Build** et **Plan** du composeur modifient la même sélection quand ces
+   modes sont disponibles. Choisissez aussi le modèle dans le composeur.
+4. Le bouton **Historique** ouvre la liste des conversations. La corbeille
+   de chaque ligne supprime cette conversation après confirmation, sans avoir
+   à l'ouvrir. Le menu **⋯** permet de renommer, d'actualiser ou de supprimer
+   la conversation sélectionnée.
+   Le bouton **+** crée une conversation. Un seul menu peut être ouvert à
+   la fois. Entrée envoie le message ; Maj+Entrée ajoute une ligne ; Échap
+   ferme le menu ouvert ou arrête la réponse en cours.
 
 Pendant une réponse, **Arrêter** interrompt l'exécution dans OpenCode et
 conserve la réponse partielle. L'état d'exécution est distinct de la connexion.
@@ -109,7 +146,9 @@ GitHub Actions lance `npm test` et `npm run test:e2e` à chaque push et pull
 request. Avant une publication, lancez aussi `npm run test:vsix` sous Linux
 avec une session graphique, VS Code et OpenCode 2.3.2 installés. Ce test
 construit et installe le VSIX dans un profil temporaire, démarre son propre
-service OpenCode et vérifie la connexion sans envoyer de prompt. Il ne
+service OpenCode et charge son catalogue avant d'ouvrir le panneau. Il vérifie
+la connexion et compare les modèles affichés aux modèles activés par le
+service, sans envoyer de prompt. Il ne
 nécessite pas de compte fournisseur. Utilisez `VSCODE_CLI`,
 `VSCODE_EXECUTABLE` ou `OPENCODE_EXECUTABLE` si les exécutables ne sont pas
 aux emplacements habituels.

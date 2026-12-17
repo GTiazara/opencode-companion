@@ -1,8 +1,18 @@
 (function () {
   const vscode = acquireVsCodeApi();
   const text = globalThis.chatL10n;
-  const sessions = document.getElementById("sessions");
   const models = document.getElementById("models");
+  const historyMenu = document.getElementById("history-menu");
+  const historyButton = document.getElementById("history-button");
+  const historyList = document.getElementById("history-list");
+  const historyDeleteIcon = document.getElementById("history-delete-icon");
+  const historyDeleteButtons = [];
+  const agentMenu = document.getElementById("agent-menu");
+  const agentPicker = document.getElementById("agent-picker");
+  const agentName = document.getElementById("agent-name");
+  const agentList = document.getElementById("agent-list");
+  const agentModes = new Map(["build", "plan"].map(mode => [mode, document.getElementById(`mode-${mode}`)]));
+  const conversationTitle = document.getElementById("conversation-title");
   const messages = document.getElementById("messages");
   const permissions = document.getElementById("permissions");
   const status = document.getElementById("status");
@@ -22,6 +32,8 @@
   const newButton = document.getElementById("new");
   const refreshButton = document.getElementById("refresh");
   const deleteButton = document.getElementById("delete");
+  const renameButton = document.getElementById("rename");
+  const moreMenu = document.getElementById("more-menu");
   const { mergeSnapshot, applyActivity } = globalThis.transcriptState;
   const views = new Map();
   let transcript = new Map();
@@ -34,13 +46,19 @@
   let clock;
   let selected = "";
   let sessionList = [];
+  let agentListData = [];
   let modelList = [];
   let selectedModel = "";
   let selectedModelLabel = "";
+  let selectedAgent = "";
+  let selectedAgentLabel = "";
   let modelsReady = false;
+  let agentsReady = false;
   let sending = false;
   let changingModel = false;
+  let changingAgent = false;
   let deleting = false;
+  let renaming = false;
   let retryID;
   let followLatest = true;
 
@@ -63,6 +81,10 @@
     return execution?.state === "running" || execution?.state === "retrying";
   }
 
+  function isBusy() {
+    return sending || changingModel || changingAgent || deleting || renaming;
+  }
+
   function duration(ms) {
     return text.duration.replace("{0}", seconds.format(Math.floor(Math.max(0, ms) / 1000)));
   }
@@ -83,24 +105,72 @@
   }
 
   function syncControls() {
-    const busy = sending || changingModel || deleting;
+    const busy = isBusy();
     submit.hidden = running();
     submit.disabled = busy || running() || stopping;
     stop.hidden = !running();
     stop.disabled = stopping || !canStop || deleting;
     retry.hidden = !retryID || running();
     retry.disabled = submit.disabled;
-    sessions.disabled = busy;
     newButton.disabled = busy;
     refreshButton.disabled = busy;
     deleteButton.disabled = busy || !selected;
+    for (const button of historyDeleteButtons) button.disabled = busy;
+    renameButton.disabled = busy || !selected;
     models.disabled = busy || !modelsReady || modelList.length === 0;
+    const agentDisabled = busy || running() || stopping || !agentsReady || agentListData.length === 0;
+    agentPicker.setAttribute("aria-disabled", String(agentDisabled));
+    agentPicker.tabIndex = agentDisabled ? -1 : 0;
+    for (const [mode, button] of agentModes) {
+      button.hidden = !agentListData.some(agent => agent.name === mode);
+      button.disabled = agentDisabled;
+      button.setAttribute("aria-pressed", String(mode === selectedAgent));
+    }
   }
 
-  function renderSessions() {
-    sessions.replaceChildren(new Option(text.newConversation, ""));
-    for (const session of sessionList) sessions.add(new Option(session.title, session.id));
-    sessions.value = selected;
+  function renderHistory() {
+    historyList.replaceChildren();
+    historyDeleteButtons.length = 0;
+    if (!sessionList.length) {
+      const empty = document.createElement("div");
+      empty.className = "menu-empty";
+      empty.textContent = text.emptyHistory;
+      historyList.append(empty);
+    }
+    for (const session of sessionList) {
+      const row = document.createElement("div");
+      row.className = "history-row";
+      row.setAttribute("role", "group");
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "menu-item";
+      option.setAttribute("role", "menuitem");
+      option.textContent = session.title;
+      option.addEventListener("click", () => {
+        if (isBusy()) return;
+        historyMenu.open = false;
+        if (session.id !== selected) send({ type: "select", sessionID: session.id });
+      });
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-button history-delete";
+      remove.disabled = isBusy();
+      remove.setAttribute("role", "menuitem");
+      remove.title = text.deleteFromHistory.replace("{0}", () => session.title);
+      remove.setAttribute("aria-label", remove.title);
+      remove.append(historyDeleteIcon.content.cloneNode(true));
+      remove.addEventListener("click", () => {
+        historyButton.focus();
+        requestDeletion(session.id);
+      });
+      historyDeleteButtons.push(remove);
+      row.append(option, remove);
+      historyList.append(row);
+    }
+    historyList.append(historyNote);
+    const current = sessionList.find(session => session.id === selected);
+    conversationTitle.textContent = current?.title ?? text.newConversation;
   }
 
   function renderModels() {
@@ -112,6 +182,42 @@
       models.add(new Option(`${model.providerID} / ${model.name}`, model.key));
     }
     models.value = selectedModel;
+    syncControls();
+  }
+
+  function chooseAgent(name) {
+    if (agentPicker.getAttribute("aria-disabled") === "true" || name === selectedAgent) return;
+    changingAgent = true;
+    syncControls();
+    send({ type: "agent", sessionID: selected, agentName: name });
+  }
+
+  function renderAgents() {
+    agentName.textContent = selectedAgentLabel || text.noAgent;
+    agentList.replaceChildren();
+    for (const agent of agentListData) {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "menu-item agent-option";
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(agent.name === selectedAgent));
+      const name = document.createElement("span");
+      name.textContent = agent.label;
+      option.append(name);
+      if (agent.description) {
+        const description = document.createElement("small");
+        description.textContent = agent.description;
+        option.append(description);
+      }
+      option.addEventListener("click", () => chooseAgent(agent.name));
+      agentList.append(option);
+    }
+    if (!agentListData.length) {
+      const empty = document.createElement("div");
+      empty.className = "menu-empty";
+      empty.textContent = text.noAgents;
+      agentList.append(empty);
+    }
     syncControls();
   }
 
@@ -285,15 +391,34 @@
   });
 
   newButton.addEventListener("click", () => send({ type: "new" }));
-  refreshButton.addEventListener("click", () => send({ type: "refresh" }));
-  deleteButton.addEventListener("click", () => {
-    if (!selected || deleteButton.disabled) return;
+  refreshButton.addEventListener("click", () => {
+    moreMenu.open = false;
+    send({ type: "refresh" });
+  });
+  function requestDeletion(sessionID) {
+    if (!sessionID || isBusy()) return;
     deleting = true;
     syncControls();
-    send({ type: "delete", sessionID: selected });
+    send({ type: "delete", sessionID });
+  }
+
+  deleteButton.addEventListener("click", () => {
+    if (!selected || deleteButton.disabled) return;
+    moreMenu.open = false;
+    requestDeletion(selected);
   });
-  sessions.addEventListener("change", () => {
-    if (sessions.value) send({ type: "select", sessionID: sessions.value });
+  agentPicker.addEventListener("click", event => {
+    if (agentPicker.getAttribute("aria-disabled") === "true") event.preventDefault();
+  });
+  for (const [mode, button] of agentModes) {
+    button.addEventListener("click", () => chooseAgent(mode));
+  }
+  renameButton.addEventListener("click", () => {
+    if (!selected || renameButton.disabled) return;
+    renaming = true;
+    moreMenu.open = false;
+    syncControls();
+    send({ type: "rename", sessionID: selected });
   });
   models.addEventListener("change", () => {
     if (!models.value || models.value === selectedModel) {
@@ -320,6 +445,18 @@
       form.requestSubmit();
     }
   });
+  window.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || event.repeat) return;
+    const menu = [historyMenu, moreMenu, agentMenu].find(item => item.open);
+    if (menu) {
+      event.preventDefault();
+      menu.open = false;
+      menu.querySelector("summary")?.focus();
+    } else if (running() && !stop.disabled) {
+      stop.click();
+      event.preventDefault();
+    }
+  });
 
   window.addEventListener("message", event => {
     const message = event.data;
@@ -329,8 +466,12 @@
     }
     if (message.type === "sessions") {
       sessionList = message.sessions;
-      renderSessions();
+      renderHistory();
       historyNote.hidden = !message.truncated;
+    } else if (message.type === "agents") {
+      agentListData = message.agents;
+      agentsReady = true;
+      renderAgents();
     } else if (message.type === "models") {
       modelList = message.models;
       modelsReady = true;
@@ -339,22 +480,42 @@
       selectedModel = message.key;
       selectedModelLabel = message.label;
       renderModels();
+    } else if (message.type === "agentSelection") {
+      selectedAgent = message.name;
+      selectedAgentLabel = message.label;
+      renderAgents();
     } else if (message.type === "modelChanged" || message.type === "modelChangeFailed") {
       changingModel = false;
+      syncControls();
+    } else if (message.type === "agentChanged" || message.type === "agentChangeFailed") {
+      changingAgent = false;
+      agentMenu.open = false;
+      syncControls();
+    } else if (message.type === "renameFinished") {
+      renaming = false;
       syncControls();
     } else if (message.type === "selected") {
       selected = message.sessionID;
       vscode.setState({ sessionID: selected });
-      sessions.value = selected;
+      conversationTitle.textContent = message.title;
       clearConversation();
+      renderAgents();
     } else if (message.type === "deleted") {
       sessionList = sessionList.filter(session => session.id !== message.sessionID);
       if (selected === message.sessionID) {
         selected = "";
         vscode.setState({ sessionID: selected });
+        conversationTitle.textContent = text.newConversation;
         clearConversation();
       }
-      renderSessions();
+      renderHistory();
+      syncControls();
+    } else if (message.type === "renamed") {
+      sessionList = sessionList.map(session => session.id === message.sessionID
+        ? { ...session, title: message.title } : session);
+      conversationTitle.textContent = selected === message.sessionID ? message.title : conversationTitle.textContent;
+      renaming = false;
+      renderHistory();
       syncControls();
     } else if (message.type === "deleteFinished") {
       deleting = false;
