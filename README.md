@@ -35,6 +35,11 @@ only version 2.3.2 has been tested.
 4. Use the list at the top to find conversations. To delete one, select it,
    click the trash button and confirm.
 
+While a response is running, **Stop** interrupts it in OpenCode and keeps the
+partial response. The execution status is separate from the connection status.
+Expand tool steps to inspect their activity, or expand the reasoning block
+when the model provides one. Stopping does not undo file changes.
+
 Deletion is permanent in OpenCode: it also deletes child conversations and
 interrupts any ongoing execution. It does not undo file changes already made.
 

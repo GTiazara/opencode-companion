@@ -118,6 +118,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
       default: async () => ({ data: { id: "first", providerID: "test" } })
     },
     session: {
+      active: async () => ({}),
       switchModel: async input => { switches.push(input); },
       remove: async input => {
         if (removeError) throw removeError;
@@ -184,13 +185,13 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const model = { id: "chat", providerID: "fixture" };
 const session = { id: "session", title: "Original", model };
 
-function stubConnection(t, chat, listSessions) {
+function stubConnection(t, chat, listSessions, active = async () => ({})) {
   const listModels = t.mock.fn(async () => ({ data: [{ ...model, name: "Chat", enabled: true }] }));
   const listMessages = t.mock.fn(async () => ({ data: [], cursor: {} }));
   const listPermissions = t.mock.fn(async () => []);
   const connect = t.mock.method(chat, "connect", async () => {
     chat.client = {
-      session: { list: listSessions },
+      session: { list: listSessions, active },
       model: { list: listModels, default: async () => ({ data: model }) },
       message: { list: listMessages },
       permission: { list: listPermissions }
@@ -315,6 +316,50 @@ test("switching folders ignores the previous folder's in-flight history", async 
   ]);
 });
 
+test("a restored conversation can stop a running turn and reports a declined interruption", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const other = { ...session, id: "other" };
+  let active = { [session.id]: { type: "running" } };
+  const { listMessages } = stubConnection(t, chat, async () => ({ data: [session, other], cursor: {} }), async () => active);
+  const started = Date.now() - 15000;
+  listMessages.mock.mockImplementation(async () => ({
+    data: [{ id: "response", type: "assistant", time: { created: started }, content: [{ type: "text", text: "Partial" }] }],
+    cursor: {}
+  }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  const interrupt = t.mock.fn(async () => {
+    active = {};
+    return { interrupted: false };
+  });
+  chat.client.session.interrupt = interrupt;
+  assert.deepEqual(posted.filter(item => item.type === "execution").at(-1).execution, { state: "running", started, detail: undefined });
+  await chat.select(other.id);
+  await assert.rejects(chat.handle({ type: "stop", sessionID: session.id }), /Select the running conversation/);
+  assert.equal(interrupt.mock.callCount(), 0);
+  await chat.select(session.id);
+  await assert.rejects(chat.handle({ type: "stop", sessionID: session.id }), /did not interrupt/);
+  assert.deepEqual(interrupt.mock.calls[0].arguments, [{ sessionID: session.id }]);
+  assert.equal(posted.filter(item => item.type === "execution").at(-1).execution, undefined);
+  assert.equal(posted.filter(item => item.type === "execution").at(-1).stopping, false);
+  assert.equal(posted.filter(item => item.type === "messages").at(-1).messages[0].parts[0].text, "Partial");
+});
+
+test("a missing active-session endpoint does not prevent reading the conversation", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  chat.client.session.active = async () => {
+    throw Object.assign(new Error("Not found", { cause: { status: 404 } }), { name: "ClientError" });
+  };
+  await chat.select(session.id);
+  assert.ok(posted.some(message => message.type === "messages" && message.sessionID === session.id));
+  assert.equal(posted.some(message => message.type === "error"), false);
+});
+
 test("an untrusted workspace can read history but cannot mutate an OpenCode session", async t => {
   const { provider, vscode, posted, dialogs, onMessage, setChoice, dispose } = setup();
   t.after(dispose);
@@ -327,7 +372,7 @@ test("an untrusted workspace can read history but cannot mutate an OpenCode sess
   assert.ok(posted.some(message => message.type === "messages"));
 
   const mutate = t.mock.fn();
-  Object.assign(chat.client.session, { create: mutate, prompt: mutate, switchModel: mutate, remove: mutate });
+  Object.assign(chat.client.session, { create: mutate, prompt: mutate, switchModel: mutate, remove: mutate, interrupt: mutate });
   chat.client.permission.reply = mutate;
   setChoice("Delete");
   for (const message of [
@@ -335,6 +380,7 @@ test("an untrusted workspace can read history but cannot mutate an OpenCode sess
     { type: "send", text: "Hello" },
     { type: "model", modelKey: '["fixture","chat"]', sessionID: session.id },
     { type: "permission", requestID: "req_fixture", decision: "once" },
+    { type: "stop", sessionID: session.id },
     { type: "delete", sessionID: session.id }
   ]) {
     await assert.rejects(chat.handle(message), /Trust this folder/, message.type);

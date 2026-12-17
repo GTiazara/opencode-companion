@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Stop a running OpenCode response from the chat without losing partial output.
+- Show execution status and elapsed time separately from the service connection, and restore active responses after reconnecting.
+- Show collapsible model-provided reasoning and tool activity in the live transcript and conversation history.
+
 ## 0.2.0
 
 - Refresh conversations and models when the chat panel reopens, with retry after an initial failure.

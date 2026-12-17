@@ -35,6 +35,11 @@ compatibles ; seule la version 2.3.2 a été testée.
 4. Retrouvez les conversations dans la liste en haut du panneau. Pour en
    supprimer une, sélectionnez-la, cliquez sur la corbeille et confirmez.
 
+Pendant une réponse, **Arrêter** interrompt l'exécution dans OpenCode et
+conserve la réponse partielle. L'état d'exécution est distinct de la connexion.
+Dépliez les étapes d'outils pour voir leur activité, ou le bloc de raisonnement
+si le modèle en fournit un. L'arrêt n'annule pas les modifications de fichiers.
+
 Les conversations et les modèles sont actualisés à la réouverture du panneau.
 Le bouton d'actualisation permet aussi de les rafraîchir manuellement.
 

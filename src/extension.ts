@@ -1,9 +1,15 @@
 import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
 import type { OpenCodeClient, SessionMessageInfo, PermissionRequest, ModelRef } from "@opencode/client";
+import { activityUpdate, toChatMessages } from "./chatActivity.js";
 
-type ChatMessage = { id: string; role: "user" | "assistant"; text: string };
+export { toChatMessages } from "./chatActivity.js";
 type Incoming = { type: string; sessionID?: string; text?: string; requestID?: string; decision?: string; modelKey?: string };
+type Execution = {
+  state: "running" | "retrying" | "finished" | "interrupted" | "failed";
+  started?: number; ended?: number; detail?: string;
+};
+const isRunning = (execution?: Execution) => execution?.state === "running" || execution?.state === "retrying";
 
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, character => ({
@@ -25,17 +31,6 @@ export function supportsOpenCodeVersion(version: string): boolean {
   return BigInt(match[1]!) >= 2n;
 }
 
-export function toChatMessages(messages: SessionMessageInfo[]): ChatMessage[] {
-  return messages.flatMap((message): ChatMessage[] => {
-    if (message.type === "user") return [{ id: message.id, role: "user", text: message.text }];
-    if (message.type === "assistant") {
-      const text = message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
-      return text ? [{ id: message.id, role: "assistant", text }] : [];
-    }
-    return [];
-  });
-}
-
 class Chat {
   private readonly abort = new AbortController();
   private client?: OpenCodeClient;
@@ -44,6 +39,8 @@ class Chat {
   private readonly sessionTitles = new Map<string, string>();
   private sessionsEpoch = 0;
   private readonly sessionModels = new Map<string, ModelRef | undefined>();
+  private readonly executions = new Map<string, Execution>();
+  private readonly stopping = new Set<string>();
   private models = new Map<string, ModelRef>();
   private defaultModel?: ModelRef;
   private selectedModel?: ModelRef;
@@ -51,6 +48,7 @@ class Chat {
   private permissionVersion = 0;
   private disposed = false;
   private ready = false;
+  private initialSessionID?: string;
   private refreshing?: Promise<void>;
   private readonly messageListener: vscode.Disposable;
 
@@ -59,6 +57,7 @@ class Chat {
       void this.handle(message).catch(error => {
         this.error(error);
         if (message.type === "send") this.post({ type: "sendFailed" });
+        if (message.type === "stop" && this.sessionID) this.postExecution(this.sessionID);
         if (message.type === "model") {
           this.postModelSelection();
           this.post({ type: "modelChangeFailed" });
@@ -99,9 +98,15 @@ class Chat {
       void this.events();
     }
     await Promise.all([this.listSessions(), this.listModels()]);
+    const initialSessionID = this.initialSessionID;
+    this.initialSessionID = undefined;
+    if (!this.sessionID && initialSessionID && this.sessions.has(initialSessionID) && !this.disposed) {
+      await this.select(initialSessionID);
+      return;
+    }
     const sessionID = this.sessionID;
     if (sessionID && !this.disposed) {
-      await Promise.all([this.refreshMessages(sessionID), this.refreshPermissions(sessionID)]);
+      await this.refreshSession(sessionID);
     }
   }
 
@@ -166,7 +171,7 @@ class Chat {
     });
   }
 
-  private async refreshMessages(sessionID: string): Promise<void> {
+  private async refreshMessages(sessionID: string): Promise<number | undefined> {
     const version = ++this.refreshVersion;
     const client = this.getClient();
     const messages: SessionMessageInfo[] = [];
@@ -179,7 +184,55 @@ class Chat {
       cursor = page.cursor.next ?? undefined;
     } while (cursor && !this.disposed && sessionID === this.sessionID && version === this.refreshVersion);
     if (sessionID === this.sessionID && version === this.refreshVersion) {
-      this.post({ type: "messages", messages: toChatMessages(messages) });
+      this.post({ type: "messages", sessionID, messages: toChatMessages(messages) });
+      const latest = messages.at(-1);
+      if (latest?.type === "assistant" && latest.time?.completed == null) return latest.time?.created;
+    }
+  }
+
+  private postExecution(sessionID: string): void {
+    if (sessionID === this.sessionID) {
+      this.post({
+        type: "execution", sessionID, execution: this.executions.get(sessionID),
+        stopping: this.stopping.has(sessionID), canStop: vscode.workspace.isTrusted
+      });
+    }
+  }
+
+  private setExecution(sessionID: string, execution: Execution): void {
+    this.executions.set(sessionID, execution);
+    this.postExecution(sessionID);
+  }
+
+  private async refreshSession(sessionID: string): Promise<void> {
+    const previous = this.executions.get(sessionID);
+    const client = this.getClient();
+    const active = client.session.active().catch((error: unknown) => {
+      if (error instanceof Error && error.name === "ClientError" && error.cause &&
+          typeof error.cause === "object" && "status" in error.cause && error.cause.status === 404) {
+        console.warn("OpenCode Prompt GUI: active session lookup not supported.");
+        return null;
+      }
+      throw error;
+    });
+    const history = this.refreshMessages(sessionID);
+    const version = this.refreshVersion;
+    const [started, sessions] = await Promise.all([history, active, this.refreshPermissions(sessionID)]);
+    if (this.disposed || client !== this.client || sessionID !== this.sessionID ||
+        version !== this.refreshVersion || previous !== this.executions.get(sessionID) || sessions === null) return;
+    if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)) {
+      throw new Error(vscode.l10n.t("OpenCode returned an invalid active conversation list."));
+    }
+    if (sessions[sessionID]?.type === "running") {
+      this.setExecution(sessionID, {
+        state: previous?.state === "retrying" ? "retrying" : "running",
+        started: isRunning(previous) ? previous?.started ?? started : started,
+        detail: previous?.state === "retrying" ? previous.detail : undefined
+      });
+    } else if (isRunning(previous)) {
+      // The service no longer has a running turn, but may not have replayed its terminal event.
+      this.executions.delete(sessionID);
+      this.postExecution(sessionID);
     }
   }
 
@@ -201,11 +254,15 @@ class Chat {
     this.selectedModel = this.sessionModels.get(sessionID) ?? this.defaultModel;
     this.post({ type: "selected", sessionID });
     this.postModelSelection();
-    await Promise.all([this.refreshMessages(sessionID), this.refreshPermissions(sessionID)]);
+    this.postExecution(sessionID);
+    await this.refreshSession(sessionID);
   }
 
   private async handle(message: Incoming): Promise<void> {
     if (message.type === "ready" || message.type === "refresh") {
+      if (message.type === "ready" && !this.ready && typeof message.sessionID === "string") {
+        this.initialSessionID = message.sessionID;
+      }
       this.ready = true;
       await this.refresh();
     } else if (message.type === "new") {
@@ -238,6 +295,7 @@ class Chat {
         this.sessions.delete(sessionID);
         this.sessionTitles.delete(sessionID);
         this.sessionModels.delete(sessionID);
+        this.executions.delete(sessionID);
         if (this.sessionID === sessionID) {
           this.sessionID = undefined;
           this.refreshVersion++;
@@ -259,9 +317,40 @@ class Chat {
       }
       const sessionID = this.sessionID;
       if (!sessionID) throw new Error(vscode.l10n.t("Could not select the new conversation."));
+      if (isRunning(this.executions.get(sessionID)) || this.stopping.has(sessionID)) {
+        throw new Error(vscode.l10n.t("A response is already running."));
+      }
+      this.executions.delete(sessionID);
+      this.postExecution(sessionID);
       await this.getClient().session.prompt({ sessionID, text });
       this.post({ type: "sent", text, sessionID });
       await this.refreshMessages(sessionID);
+    } else if (message.type === "stop") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before stopping a response."));
+      const sessionID = this.sessionID;
+      if (!sessionID || message.sessionID !== sessionID || !this.sessions.has(sessionID)) {
+        throw new Error(vscode.l10n.t("Select the running conversation before stopping it."));
+      }
+      const previous = this.executions.get(sessionID);
+      if (!isRunning(previous)) throw new Error(vscode.l10n.t("No active response to stop."));
+      if (this.stopping.has(sessionID)) return;
+      this.stopping.add(sessionID);
+      this.postExecution(sessionID);
+      try {
+        const { interrupted } = await this.getClient().session.interrupt({ sessionID });
+        if (!interrupted) throw new Error(vscode.l10n.t("OpenCode did not interrupt the response."));
+        const current = this.executions.get(sessionID);
+        if (isRunning(current) && current?.started === previous?.started && this.sessions.has(sessionID)) {
+          this.setExecution(sessionID, { state: "interrupted", started: current?.started, ended: Date.now() });
+        }
+        if (sessionID === this.sessionID) await this.refreshMessages(sessionID);
+      } catch (error) {
+        if (sessionID === this.sessionID) await this.refreshSession(sessionID).catch(refreshError => this.error(refreshError));
+        throw error;
+      } finally {
+        this.stopping.delete(sessionID);
+        this.postExecution(sessionID);
+      }
     } else if (message.type === "model" && typeof message.modelKey === "string") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before changing models."));
       const model = this.models.get(message.modelKey);
@@ -295,24 +384,49 @@ class Chat {
             this.post({ type: "status", message: vscode.l10n.t("Connected") });
             if (this.sessionID) {
               const sessionID = this.sessionID;
-              void Promise.all([this.refreshMessages(sessionID), this.refreshPermissions(sessionID), this.listModels()]).catch(error => this.error(error));
+              void Promise.all([this.refreshSession(sessionID), this.listModels()]).catch(error => this.error(error));
             }
-          } else if ("sessionID" in event.data && event.data.sessionID === this.sessionID) {
+          } else if ("sessionID" in event.data && typeof event.data.sessionID === "string" &&
+                     (this.sessions.has(event.data.sessionID) || event.data.sessionID === this.sessionID)) {
             const sessionID = event.data.sessionID;
-            if (event.type === "session.text.delta") {
-              this.post({ type: "delta", id: event.data.assistantMessageID, ordinal: event.data.ordinal, delta: event.data.delta });
-            } else if (event.type === "session.model.selected") {
+            const previous = this.executions.get(sessionID);
+            const started = (isRunning(previous) ? previous?.started : undefined) ?? event.created ?? Date.now();
+            const activity = activityUpdate(event);
+            if (event.type === "session.execution.started" ||
+                (event.type === "session.status" && event.data.status.type === "busy")) {
+              this.setExecution(sessionID, { state: "running", started });
+            } else if (event.type === "session.retry.scheduled") {
+              this.setExecution(sessionID, {
+                state: "retrying", started, detail: vscode.l10n.t("Retry {0}: {1}", event.data.attempt, event.data.error.message)
+              });
+            } else if (event.type === "session.status" && event.data.status.type === "retry") {
+              this.setExecution(sessionID, {
+                state: "retrying", started, detail: vscode.l10n.t("Retry {0}: {1}", event.data.status.attempt, event.data.status.message)
+              });
+            } else if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" ||
+                       event.type === "session.execution.failed") {
+              this.setExecution(sessionID, {
+                state: event.type === "session.execution.interrupted" ? "interrupted" :
+                  event.type === "session.execution.failed" ? "failed" : "finished",
+                started: previous?.started, ended: event.created ?? Date.now(),
+                detail: event.type === "session.execution.failed" ? event.data.error.message : undefined
+              });
+            } else if ((event.type === "session.idle" ||
+                        (event.type === "session.status" && event.data.status.type === "idle")) && isRunning(previous)) {
+              this.setExecution(sessionID, { state: "finished", started: previous?.started, ended: event.created ?? Date.now() });
+            }
+            if (sessionID !== this.sessionID) continue;
+            if (activity) this.post({ type: "activity", sessionID, ...activity });
+            if (event.type === "session.model.selected") {
               this.sessionModels.set(sessionID, event.data.model);
               this.selectedModel = event.data.model;
               this.postModelSelection();
-            } else if (event.type === "session.text.ended" || event.type === "session.execution.succeeded" ||
-                       event.type === "session.execution.interrupted" || event.type === "session.inbox.delivered") {
+            } else if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" ||
+                       event.type === "session.execution.failed" || event.type === "session.inbox.delivered" || event.type === "session.idle" ||
+                       (event.type === "session.status" && event.data.status.type === "idle")) {
               void this.refreshMessages(sessionID).catch(error => this.error(error));
             } else if (event.type === "permission.asked" || event.type === "permission.replied") {
               void this.refreshPermissions(sessionID).catch(error => this.error(error));
-            } else if (event.type === "session.execution.failed") {
-              this.error(new Error(vscode.l10n.t("OpenCode execution failed: {0}", JSON.stringify(event.data.error))));
-              void this.refreshMessages(sessionID).catch(error => this.error(error));
             }
           }
         }
@@ -418,6 +532,20 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
       sendHint: vscode.l10n.t("Enter to send"),
       newlineHint: vscode.l10n.t("Shift + Enter for a new line"),
       send: vscode.l10n.t("Send"),
+      stop: vscode.l10n.t("Stop"),
+      running: vscode.l10n.t("Running"),
+      retrying: vscode.l10n.t("Retrying"),
+      finished: vscode.l10n.t("Completed"),
+      interrupted: vscode.l10n.t("Interrupted"),
+      failed: vscode.l10n.t("Failed"),
+      reasoning: vscode.l10n.t("Reasoning provided by the model"),
+      tool: vscode.l10n.t("Tool"),
+      preparing: vscode.l10n.t("Preparing"),
+      succeeded: vscode.l10n.t("Succeeded"),
+      toolInput: vscode.l10n.t("Input"),
+      toolOutput: vscode.l10n.t("Output"),
+      truncated: vscode.l10n.t("Truncated"),
+      duration: vscode.l10n.t("Duration: {0}", "{0}"),
       noModelSelected: vscode.l10n.t("No model selected"),
       noModels: vscode.l10n.t("No models available"),
       unavailableModel: vscode.l10n.t("{0} (unavailable)", "{0}"),
@@ -445,11 +573,13 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
       <select id="models" aria-label="${escapeHtml(text.model)}" disabled><option value="">${escapeHtml(text.loadingModels)}</option></select></header>
       <div id="error" role="alert"></div><section id="permissions" aria-label="${escapeHtml(text.permissions)}"></section>
       <main id="messages" aria-live="polite"></main>
+      <div id="execution" class="execution-line" hidden><span id="execution-status" role="status"></span> <span id="execution-time"></span></div>
       <div id="welcome" class="welcome"><div class="welcome-icon" aria-hidden="true">&lt;/&gt;</div><strong>${escapeHtml(text.welcome)}</strong>
       <p>${escapeHtml(text.welcomeDetail)}</p></div>
       <form id="form"><textarea id="input" aria-label="${escapeHtml(text.message)}" placeholder="${escapeHtml(text.placeholder)}" rows="3" required></textarea>
       <div class="composer-footer"><span>${escapeHtml(text.sendHint)}<br>${escapeHtml(text.newlineHint)}</span>
-      <button id="submit" type="submit">${escapeHtml(text.send)}</button></div></form>
+      <button id="submit" type="submit">${escapeHtml(text.send)}</button>
+      <button id="stop" type="button" hidden>${escapeHtml(text.stop)}</button></div></form>
       <script nonce="${nonce}">globalThis.chatL10n = ${translations};</script>
       <script nonce="${nonce}" src="${script}"></script></body></html>`;
   }
