@@ -1,0 +1,38 @@
+export type ToolPart = {
+  type: "tool"; id: string; name?: string; state?: "preparing" | "running" | "succeeded" | "failed";
+  input?: string; output?: string; error?: string;
+};
+export type Part = { type: "text" | "reasoning"; ordinal: number; text: string; complete?: boolean } | ToolPart;
+export type ChatMessage = { id: string; role: "user"; text: string } |
+  { id: string; role: "assistant"; parts: Part[]; duration?: number };
+export type Execution = {
+  state: "running" | "retrying" | "finished" | "interrupted" | "failed";
+  started?: number; ended?: number; detail?: string;
+};
+type Session = { sessionID: string };
+
+export type Incoming =
+  | { type: "ready"; sessionID?: string }
+  | { type: "refresh" | "new" }
+  | ({ type: "select" | "delete" | "stop" } & Session)
+  | ({ type: "retry"; messageID: string } & Session)
+  | ({ type: "model"; modelKey: string } & Session)
+  | { type: "send" | "copy"; text: string }
+  | { type: "openLink"; url: string }
+  | { type: "permission"; requestID: string; decision: "once" | "reject" };
+
+export type Outgoing =
+  | { type: "status" | "error"; message: string }
+  | { type: "sessions"; sessions: { id: string; title: string }[]; truncated: boolean }
+  | { type: "models"; models: { key: string; name: string; id: string; providerID: string }[] }
+  | { type: "modelSelection"; key: string; label: string }
+  | { type: "permissions"; permissions: { id: string; action: string; resources: string[]; message?: string | null }[] }
+  | ({ type: "selected" | "deleted" } & Session)
+  | ({ type: "messages"; messages: ChatMessage[]; retryID?: string } & Session)
+  | ({ type: "activity"; id: string; part: Part; append?: boolean } & Session)
+  | ({ type: "execution"; execution?: Execution; stopping: boolean; canStop: boolean } & Session)
+  | ({ type: "sent"; text: string; retry: boolean } & Session)
+  | { type: "modelChanged" | "modelChangeFailed" | "deleteFinished" | "sendFailed" | "copied" };
+
+export function isIncoming(value: unknown): value is Incoming;
+export function isOutgoing(value: unknown): value is Outgoing;

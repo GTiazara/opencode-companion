@@ -1,0 +1,436 @@
+import * as vscode from "vscode";
+import type { SessionMessageInfo, PermissionRequest, ModelRef } from "@opencode/client";
+import { activityUpdate, toChatMessages } from "./chatActivity.js";
+
+import { OpenCodeGateway, subscribeWithReconnect } from "./openCodeGateway.js";
+import { isIncoming, type Incoming, type Outgoing, type Execution } from "../media/chatProtocol.js";
+const isRunning = (execution?: Execution) => execution?.state === "running" || execution?.state === "retrying";
+
+function modelKey(model: ModelRef): string {
+  return JSON.stringify([model.providerID, model.id]);
+}
+
+export class Chat {
+  private readonly abort = new AbortController();
+  private client?: OpenCodeGateway;
+  private sessionID?: string;
+  private sessions = new Set<string>();
+  private readonly sessionTitles = new Map<string, string>();
+  private sessionsEpoch = 0;
+  private readonly sessionModels = new Map<string, ModelRef | undefined>();
+  private readonly executions = new Map<string, Execution>();
+  private readonly stopping = new Set<string>();
+  private models = new Map<string, ModelRef>();
+  private defaultModel?: ModelRef;
+  private selectedModel?: ModelRef;
+  private refreshVersion = 0;
+  private permissionVersion = 0;
+  private disposed = false;
+  private ready = false;
+  private initialSessionID?: string;
+  private lastPrompt?: { sessionID: string; id: string; text: string };
+  private sending = false;
+  private refreshing?: Promise<void>;
+  private readonly messageListener: vscode.Disposable;
+
+  constructor(private readonly webview: vscode.Webview, private readonly directory: string) {
+    this.messageListener = webview.onDidReceiveMessage((message: unknown) => {
+      if (!isIncoming(message)) {
+        this.error(new Error(vscode.l10n.t("Invalid chat request.")));
+        return;
+      }
+      void this.handle(message).catch(error => {
+        this.error(error);
+        if (message.type === "send" || message.type === "retry") this.post({ type: "sendFailed" });
+        if (message.type === "stop" && this.sessionID) this.postExecution(this.sessionID);
+        if (message.type === "model") {
+          this.postModelSelection();
+          this.post({ type: "modelChangeFailed" });
+        }
+      });
+    });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.abort.abort();
+    this.messageListener.dispose();
+  }
+
+  private post(message: Outgoing): void {
+    if (!this.disposed) void this.webview.postMessage(message);
+  }
+
+  private error(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.post({ type: "error", message });
+    console.error("OpenCode Prompt GUI:", error);
+  }
+
+  refreshOnReveal(): void {
+    if (!this.ready || this.refreshing || this.disposed) return;
+    void this.refresh().catch(error => this.error(error));
+  }
+
+  private refresh(): Promise<void> {
+    return this.refreshing ??= this.loadChat().finally(() => { this.refreshing = undefined; });
+  }
+
+  private async loadChat(): Promise<void> {
+    if (!this.client) {
+      await this.connect();
+      if (this.disposed) return;
+      void this.events().catch(error => this.error(error));
+    }
+    await Promise.all([this.listSessions(), this.listModels()]);
+    const initialSessionID = this.initialSessionID;
+    this.initialSessionID = undefined;
+    if (!this.sessionID && initialSessionID && this.sessions.has(initialSessionID) && !this.disposed) {
+      await this.select(initialSessionID);
+      return;
+    }
+    const sessionID = this.sessionID;
+    if (sessionID && !this.disposed) {
+      await this.refreshSession(sessionID);
+    }
+  }
+
+  private async connect(): Promise<void> {
+    const gateway = await OpenCodeGateway.discover(this.directory);
+    if (!gateway) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode 2.0.0 or newer, run 'opencode service start', then reopen the chat."));
+    this.client = gateway;
+  }
+
+  private getClient(): OpenCodeGateway {
+    if (!this.client) throw new Error(vscode.l10n.t("OpenCode connection is unavailable."));
+    return this.client;
+  }
+
+  private async listSessions(): Promise<void> {
+    const client = this.getClient();
+    const epoch = this.sessionsEpoch;
+    const result = await client.listSessions();
+    if (this.disposed || epoch !== this.sessionsEpoch) return;
+    this.sessions = new Set(result.data.map(session => session.id));
+    this.sessionTitles.clear();
+    this.sessionModels.clear();
+    for (const session of result.data) {
+      this.sessionModels.set(session.id, session.model);
+      this.sessionTitles.set(session.id, session.title || vscode.l10n.t("Untitled conversation"));
+    }
+    this.post({
+      type: "sessions",
+      sessions: result.data.map(session => ({ id: session.id, title: session.title || vscode.l10n.t("Untitled conversation") })),
+      truncated: Boolean(result.cursor.next)
+    });
+  }
+
+  private async listModels(): Promise<void> {
+    const client = this.getClient();
+    const [result, defaultResult] = await client.listModels();
+    const models = result.data.filter(model => model.enabled).map(model => ({
+      key: modelKey(model),
+      name: model.name,
+      providerID: model.providerID,
+      id: model.id
+    })).sort((a, b) => `${a.providerID}/${a.name}`.localeCompare(`${b.providerID}/${b.name}`));
+    this.models = new Map(models.map(model => [model.key, { id: model.id, providerID: model.providerID }]));
+    this.defaultModel = defaultResult.data ? { id: defaultResult.data.id, providerID: defaultResult.data.providerID } : undefined;
+    if (!this.selectedModel) this.selectedModel = this.defaultModel;
+    this.post({ type: "models", models });
+    this.postModelSelection();
+  }
+
+  private postModelSelection(): void {
+    this.post({
+      type: "modelSelection",
+      key: this.selectedModel ? modelKey(this.selectedModel) : "",
+      label: this.selectedModel ? `${this.selectedModel.providerID} / ${this.selectedModel.id}` : ""
+    });
+  }
+
+  private async refreshMessages(sessionID: string): Promise<number | undefined> {
+    const version = ++this.refreshVersion;
+    const client = this.getClient();
+    const messages: SessionMessageInfo[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await client.listMessages(sessionID, cursor);
+      messages.push(...page.data);
+      cursor = page.cursor.next ?? undefined;
+    } while (cursor && !this.disposed && sessionID === this.sessionID && version === this.refreshVersion);
+    if (sessionID === this.sessionID && version === this.refreshVersion) {
+      const transcript = toChatMessages(messages);
+      this.lastPrompt = undefined;
+      for (let i = transcript.length - 1; i >= 0; i--) {
+        const prompt = transcript[i];
+        if (prompt?.role === "user" && prompt.text.trim()) {
+          this.lastPrompt = { sessionID, id: prompt.id, text: prompt.text };
+          break;
+        }
+      }
+      this.post({ type: "messages", sessionID, messages: transcript, retryID: vscode.workspace.isTrusted ? this.lastPrompt?.id : undefined });
+      const latest = messages.at(-1);
+      if (latest?.type === "assistant" && latest.time?.completed == null) return latest.time?.created;
+    }
+  }
+
+  private postExecution(sessionID: string): void {
+    if (sessionID === this.sessionID) {
+      this.post({
+        type: "execution", sessionID, execution: this.executions.get(sessionID),
+        stopping: this.stopping.has(sessionID), canStop: vscode.workspace.isTrusted
+      });
+    }
+  }
+
+  private setExecution(sessionID: string, execution: Execution): void {
+    this.executions.set(sessionID, execution);
+    this.postExecution(sessionID);
+  }
+
+  private async refreshSession(sessionID: string): Promise<void> {
+    const previous = this.executions.get(sessionID);
+    const client = this.getClient();
+    const active = client.activeSessions();
+    const history = this.refreshMessages(sessionID);
+    const version = this.refreshVersion;
+    const [started, sessions] = await Promise.all([history, active, this.refreshPermissions(sessionID)]);
+    if (this.disposed || client !== this.client || sessionID !== this.sessionID ||
+        version !== this.refreshVersion || previous !== this.executions.get(sessionID) || sessions === null) return;
+    if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)) {
+      throw new Error(vscode.l10n.t("OpenCode returned an invalid active conversation list."));
+    }
+    if (sessions[sessionID]?.type === "running") {
+      this.setExecution(sessionID, {
+        state: previous?.state === "retrying" ? "retrying" : "running",
+        started: isRunning(previous) ? previous?.started ?? started : started,
+        detail: previous?.state === "retrying" ? previous.detail : undefined
+      });
+    } else if (isRunning(previous)) {
+      // The service no longer has a running turn, but may not have replayed its terminal event.
+      this.executions.delete(sessionID);
+      this.postExecution(sessionID);
+    }
+  }
+
+  private async refreshPermissions(sessionID: string): Promise<void> {
+    const version = ++this.permissionVersion;
+    const permissions = await this.getClient().listPermissions(sessionID);
+    if (sessionID === this.sessionID && version === this.permissionVersion) {
+      this.post({ type: "permissions", permissions: permissions.map(this.permissionView) });
+    }
+  }
+
+  private permissionView(permission: PermissionRequest) {
+    return { id: permission.id, action: permission.action, resources: permission.resources, message: permission.message };
+  }
+
+  private async select(sessionID: string): Promise<void> {
+    if (!this.sessions.has(sessionID)) throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
+    this.sessionID = sessionID;
+    this.lastPrompt = undefined;
+    this.selectedModel = this.sessionModels.get(sessionID) ?? this.defaultModel;
+    this.post({ type: "selected", sessionID });
+    this.postModelSelection();
+    this.postExecution(sessionID);
+    await this.refreshSession(sessionID);
+  }
+
+  private async handle(message: Incoming): Promise<void> {
+    if (message.type === "ready" || message.type === "refresh") {
+      if (message.type === "ready" && !this.ready && typeof message.sessionID === "string") {
+        this.initialSessionID = message.sessionID;
+      }
+      this.ready = true;
+      await this.refresh();
+    } else if (message.type === "new") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before starting an OpenCode conversation."));
+      const session = await this.getClient().createSession(this.selectedModel);
+      await this.listSessions();
+      await this.select(session.id);
+    } else if (message.type === "select") {
+      await this.select(message.sessionID);
+    } else if (message.type === "delete") {
+      try {
+        if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before deleting a conversation."));
+        const sessionID = message.sessionID;
+        if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
+          throw new Error(vscode.l10n.t("Select a valid conversation before deleting it."));
+        }
+        const title = this.sessionTitles.get(sessionID) || vscode.l10n.t("Untitled conversation");
+        const deleteLabel = vscode.l10n.t("Delete");
+        const choice = await vscode.window.showWarningMessage(
+          vscode.l10n.t('Delete "{0}"?', title),
+          { modal: true, detail: vscode.l10n.t("The conversation and its child conversations will be permanently deleted in OpenCode. Any ongoing execution will be interrupted. This cannot be undone.") },
+          deleteLabel
+        );
+        if (choice !== deleteLabel || this.disposed) return;
+        if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
+          throw new Error(vscode.l10n.t("The selected conversation changed; deletion was cancelled."));
+        }
+        await this.getClient().removeSession(sessionID);
+        this.sessionsEpoch++;
+        this.sessions.delete(sessionID);
+        this.sessionTitles.delete(sessionID);
+        this.sessionModels.delete(sessionID);
+        this.executions.delete(sessionID);
+        if (this.sessionID === sessionID) {
+          this.sessionID = undefined;
+          this.refreshVersion++;
+          this.permissionVersion++;
+        }
+        this.post({ type: "deleted", sessionID });
+        await this.listSessions();
+      } finally {
+        this.post({ type: "deleteFinished" });
+      }
+    } else if (message.type === "copy") {
+      await vscode.env.clipboard.writeText(message.text);
+      this.post({ type: "copied" });
+    } else if (message.type === "openLink") {
+      const url = new URL(message.url);
+      if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
+        throw new Error(vscode.l10n.t("This link cannot be opened."));
+      }
+      if (!await vscode.env.openExternal(vscode.Uri.parse(url.href))) {
+        throw new Error(vscode.l10n.t("This link cannot be opened."));
+      }
+    } else if (message.type === "send" || message.type === "retry") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before sending a message."));
+      const retry = message.type === "retry";
+      const prompt = this.lastPrompt;
+      if (retry && (!prompt || prompt.sessionID !== this.sessionID || message.sessionID !== prompt.sessionID || message.messageID !== prompt.id)) {
+        throw new Error(vscode.l10n.t("The last request changed. Refresh the conversation and try again."));
+      }
+      const text = message.type === "retry" ? prompt?.text : message.text.trim();
+      if (!text) throw new Error(vscode.l10n.t("The message is empty."));
+      if (this.sending) throw new Error(vscode.l10n.t("A response is already running."));
+      this.sending = true;
+      let sessionID: string;
+      try {
+        if (!this.sessionID) {
+          const session = await this.getClient().createSession(this.selectedModel);
+          await this.listSessions();
+          await this.select(session.id);
+        }
+        if (!this.sessionID) throw new Error(vscode.l10n.t("Could not select the new conversation."));
+        sessionID = this.sessionID;
+        if (isRunning(this.executions.get(sessionID)) || this.stopping.has(sessionID)) {
+          throw new Error(vscode.l10n.t("A response is already running."));
+        }
+        this.executions.delete(sessionID);
+        this.postExecution(sessionID);
+        await this.getClient().prompt(sessionID, text);
+        this.lastPrompt = undefined;
+      } finally {
+        this.sending = false;
+      }
+      this.post({ type: "sent", text, sessionID, retry });
+      if (sessionID === this.sessionID) await this.refreshMessages(sessionID);
+    } else if (message.type === "stop") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before stopping a response."));
+      const sessionID = this.sessionID;
+      if (!sessionID || message.sessionID !== sessionID || !this.sessions.has(sessionID)) {
+        throw new Error(vscode.l10n.t("Select the running conversation before stopping it."));
+      }
+      const previous = this.executions.get(sessionID);
+      if (!isRunning(previous)) throw new Error(vscode.l10n.t("No active response to stop."));
+      if (this.stopping.has(sessionID)) return;
+      this.stopping.add(sessionID);
+      this.postExecution(sessionID);
+      try {
+        const { interrupted } = await this.getClient().interrupt(sessionID);
+        if (!interrupted) throw new Error(vscode.l10n.t("OpenCode did not interrupt the response."));
+        const current = this.executions.get(sessionID);
+        if (isRunning(current) && current?.started === previous?.started && this.sessions.has(sessionID)) {
+          this.setExecution(sessionID, { state: "interrupted", started: current?.started, ended: Date.now() });
+        }
+        if (sessionID === this.sessionID) await this.refreshMessages(sessionID);
+      } catch (error) {
+        if (sessionID === this.sessionID) await this.refreshSession(sessionID).catch(refreshError => this.error(refreshError));
+        throw error;
+      } finally {
+        this.stopping.delete(sessionID);
+        this.postExecution(sessionID);
+      }
+    } else if (message.type === "model") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before changing models."));
+      const model = this.models.get(message.modelKey);
+      if (!model) throw new Error(vscode.l10n.t("This model is no longer available. Refresh the list."));
+      const sessionID = this.sessionID;
+      if (message.sessionID !== (sessionID ?? "")) throw new Error(vscode.l10n.t("The conversation changed. Select the model again."));
+      if (sessionID) await this.getClient().switchModel(sessionID, model);
+      this.selectedModel = model;
+      if (sessionID) this.sessionModels.set(sessionID, model);
+      this.postModelSelection();
+      this.post({ type: "modelChanged" });
+    } else if (message.type === "permission") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before responding to a permission request."));
+      const sessionID = this.sessionID;
+      if (!sessionID) throw new Error(vscode.l10n.t("No conversation selected."));
+      await this.getClient().replyPermission(sessionID, message.requestID, message.decision);
+      await this.refreshPermissions(sessionID);
+    }
+  }
+
+  private async events(): Promise<void> {
+    for await (const update of subscribeWithReconnect(() => this.getClient(), () => this.connect(), this.abort.signal)) {
+      if (update.type === "disconnected") {
+        this.error("error" in update ? update.error : new Error(vscode.l10n.t("Event stream interrupted.")));
+        this.post({ type: "status", message: vscode.l10n.t("Disconnected - retrying in 3 seconds") });
+        continue;
+      }
+      const { event } = update;
+      if (event.type === "server.connected") {
+        this.post({ type: "status", message: vscode.l10n.t("Connected") });
+        if (this.sessionID) {
+          const sessionID = this.sessionID;
+          void Promise.all([this.refreshSession(sessionID), this.listModels()]).catch(error => this.error(error));
+        }
+      } else if ("sessionID" in event.data && typeof event.data.sessionID === "string" &&
+                 (this.sessions.has(event.data.sessionID) || event.data.sessionID === this.sessionID)) {
+        const sessionID = event.data.sessionID;
+        const previous = this.executions.get(sessionID);
+        const started = (isRunning(previous) ? previous?.started : undefined) ?? event.created ?? Date.now();
+        const activity = activityUpdate(event);
+        if (event.type === "session.execution.started" ||
+            (event.type === "session.status" && event.data.status.type === "busy")) {
+          this.setExecution(sessionID, { state: "running", started });
+        } else if (event.type === "session.retry.scheduled") {
+          this.setExecution(sessionID, {
+            state: "retrying", started, detail: vscode.l10n.t("Retry {0}: {1}", event.data.attempt, event.data.error.message)
+          });
+        } else if (event.type === "session.status" && event.data.status.type === "retry") {
+          this.setExecution(sessionID, {
+            state: "retrying", started, detail: vscode.l10n.t("Retry {0}: {1}", event.data.status.attempt, event.data.status.message)
+          });
+        } else if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" ||
+                   event.type === "session.execution.failed") {
+          this.setExecution(sessionID, {
+            state: event.type === "session.execution.interrupted" ? "interrupted" :
+              event.type === "session.execution.failed" ? "failed" : "finished",
+            started: previous?.started, ended: event.created ?? Date.now(),
+            detail: event.type === "session.execution.failed" ? event.data.error.message : undefined
+          });
+        } else if ((event.type === "session.idle" ||
+                    (event.type === "session.status" && event.data.status.type === "idle")) && isRunning(previous)) {
+          this.setExecution(sessionID, { state: "finished", started: previous?.started, ended: event.created ?? Date.now() });
+        }
+        if (sessionID !== this.sessionID) continue;
+        if (activity) this.post({ type: "activity", sessionID, ...activity });
+        if (event.type === "session.model.selected") {
+          this.sessionModels.set(sessionID, event.data.model);
+          this.selectedModel = event.data.model;
+          this.postModelSelection();
+        } else if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" ||
+                   event.type === "session.execution.failed" || event.type === "session.inbox.delivered" || event.type === "session.idle" ||
+                   (event.type === "session.status" && event.data.status.type === "idle")) {
+          void this.refreshMessages(sessionID).catch(error => this.error(error));
+        } else if (event.type === "permission.asked" || event.type === "permission.replied") {
+          void this.refreshPermissions(sessionID).catch(error => this.error(error));
+        }
+      }
+    }
+  }
+}

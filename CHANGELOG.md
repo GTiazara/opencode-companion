@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Render completed answers as safe Markdown, with syntax highlighting for supported code blocks.
+- Copy the original message or just a code block, and jump back to the latest response after scrolling up.
+- Retry the last request in the same conversation without clearing the draft.
+
 ## 0.3.0
 
 - Stop a running OpenCode response from the chat without losing partial output.

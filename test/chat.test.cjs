@@ -29,7 +29,8 @@ class Element {
 
 function setup(locale = "en") {
   const ids = ["sessions", "models", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop",
-    "execution", "execution-status", "execution-time", "new", "refresh", "delete", "form", "welcome"];
+    "execution", "execution-status", "execution-time", "new", "refresh", "delete", "form", "welcome",
+    "jump", "retry", "copy-status"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
   const posted = [];
   let onMessage;
@@ -50,15 +51,19 @@ function setup(locale = "en") {
     permissionRequested: "Permission requested: {0}", allowOnce: "Allow once", reject: "Reject",
     running: "Running", retrying: "Retrying", finished: "Completed", interrupted: "Interrupted",
     reasoning: "Reasoning provided by the model", preparing: "Preparing", succeeded: "Succeeded", failed: "Failed",
-    toolInput: "Input", toolOutput: "Output", truncated: "Truncated", duration: "Duration: {0}"
+    toolInput: "Input", toolOutput: "Output", truncated: "Truncated", duration: "Duration: {0}",
+    invalidUpdate: "Invalid chat update."
   }).map(([key, value]) => [key, translate(value)]));
   let time = 15000;
   let tick;
   let frame;
   const context = {
+    chatProtocol: require("../media/chatProtocol.js"),
+    transcriptState: require("../media/transcriptState.js"),
     document, Option, chatL10n, acquireVsCodeApi: () => ({
       postMessage: value => posted.push(value), getState() {}, setState() {}
     }),
+    renderChatMarkdown: value => Object.assign(new Element(), { textContent: value }),
     Date: { now: () => time }, setInterval: fn => { tick = fn; }, clearInterval: () => { tick = undefined; },
     requestAnimationFrame: fn => { frame = fn; return 1; },
     window: { addEventListener: (_, listener) => { onMessage = listener; } }
@@ -92,12 +97,24 @@ test("streaming is rendered as text and reconciled with persisted messages", () 
   assert.equal(elements.welcome.hidden, false);
 });
 
+test("malformed updates and late streams from another conversation do not touch the transcript", () => {
+  const { elements, receive } = setup();
+  receive({ type: "selected", sessionID: "s1" });
+  receive({ type: "activity", sessionID: "s1", id: "m1", part: { type: "text", text: "no ordinal" } });
+  assert.equal(elements.error.textContent, "Invalid chat update.");
+  assert.equal(elements.messages.children.length, 0);
+  receive({ type: "selected", sessionID: "s2" });
+  activity(receive, { type: "text", ordinal: 0, text: "late" }, true, "s1");
+  assert.equal(elements.messages.children.length, 0);
+  assert.equal(elements.welcome.hidden, false);
+});
+
 test("Stop targets only the active conversation and keeps its partial output", () => {
   const { elements, receive, posted, advance } = setup();
   receive({ type: "selected", sessionID: "s1" });
-  receive({ type: "execution", sessionID: "s2", canStop: true, execution: { state: "running" } });
+  receive({ type: "execution", sessionID: "s2", stopping: false, canStop: true, execution: { state: "running" } });
   assert.equal(elements.stop.hidden, true);
-  receive({ type: "execution", sessionID: "s1", canStop: true, execution: { state: "running", started: 3000 } });
+  receive({ type: "execution", sessionID: "s1", stopping: false, canStop: true, execution: { state: "running", started: 3000 } });
   assert.equal(elements.submit.hidden, true);
   assert.equal(elements["execution-time"].textContent, "Duration: 12 sec");
   advance(1000);
@@ -109,7 +126,8 @@ test("Stop targets only the active conversation and keeps its partial output", (
   elements.stop.listeners.click();
   assert.equal(posted.filter(message => message.type === "stop").length, 1);
   assert.equal(posted.at(-1).sessionID, "s1");
-  receive({ type: "execution", sessionID: "s1", stopping: false, execution: { state: "interrupted", started: 3000, ended: 16000 } });
+  receive({ type: "execution", sessionID: "s1", stopping: false, canStop: true,
+    execution: { state: "interrupted", started: 3000, ended: 16000 } });
   assert.equal(elements.stop.hidden, true);
   assert.equal(elements.submit.disabled, false);
   assert.equal(elements.messages.children[0].children[1].textContent, "Partial");
@@ -200,8 +218,8 @@ test("model choices are shown and a failed change restores the previous model", 
   const first = '["provider","first"]';
   const second = '["provider","second"]';
   receive({ type: "models", models: [
-    { key: first, providerID: "provider", name: "First" },
-    { key: second, providerID: "provider", name: "Second" }
+    { key: first, id: "first", providerID: "provider", name: "First" },
+    { key: second, id: "second", providerID: "provider", name: "Second" }
   ] });
   receive({ type: "modelSelection", key: first, label: "provider / first" });
   receive({ type: "selected", sessionID: "session" });

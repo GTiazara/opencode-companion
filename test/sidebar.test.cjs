@@ -1,6 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
+const { OpenCodeGateway } = require("../dist/openCodeGateway.js");
 
 function setup() {
   let provider;
@@ -45,7 +46,9 @@ function setup() {
     }
   };
   const load = Module._load;
-  delete require.cache[require.resolve("../dist/extension.js")];
+  for (const file of ["extension", "chatController", "chatWebview"]) {
+    delete require.cache[require.resolve(`../dist/${file}.js`)];
+  }
   Module._load = function (id, ...args) {
     return id === "vscode" ? vscode : load.call(this, id, ...args);
   };
@@ -99,7 +102,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
   const switches = [];
   const removals = [];
   let removeError;
-  provider.chat.client = {
+  provider.chat.client = new OpenCodeGateway({
     message: { list: async input => {
       requests.push(input);
       if (input.cursor) {
@@ -126,7 +129,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
       },
       list: async () => ({ data: [], cursor: {} })
     }
-  };
+  }, "/workspace");
   await provider.chat.listModels();
   assert.deepEqual(posted.find(message => message.type === "models").models.map(model => model.id), ["first"]);
   provider.chat.sessions = new Set(["session"]);
@@ -190,12 +193,12 @@ function stubConnection(t, chat, listSessions, active = async () => ({})) {
   const listMessages = t.mock.fn(async () => ({ data: [], cursor: {} }));
   const listPermissions = t.mock.fn(async () => []);
   const connect = t.mock.method(chat, "connect", async () => {
-    chat.client = {
+    chat.client = new OpenCodeGateway({
       session: { list: listSessions, active },
       model: { list: listModels, default: async () => ({ data: model }) },
       message: { list: listMessages },
       permission: { list: listPermissions }
-    };
+    }, chat.directory);
   });
   const events = t.mock.method(chat, "events", async () => {});
   return { connect, events, listModels, listMessages, listPermissions };
@@ -333,7 +336,7 @@ test("a restored conversation can stop a running turn and reports a declined int
     active = {};
     return { interrupted: false };
   });
-  chat.client.session.interrupt = interrupt;
+  chat.client.sdk.session.interrupt = interrupt;
   assert.deepEqual(posted.filter(item => item.type === "execution").at(-1).execution, { state: "running", started, detail: undefined });
   await chat.select(other.id);
   await assert.rejects(chat.handle({ type: "stop", sessionID: session.id }), /Select the running conversation/);
@@ -352,12 +355,54 @@ test("a missing active-session endpoint does not prevent reading the conversatio
   const chat = provider.chat;
   stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
   await chat.handle({ type: "ready" });
-  chat.client.session.active = async () => {
+  chat.client.sdk.session.active = async () => {
     throw Object.assign(new Error("Not found", { cause: { status: 404 } }), { name: "ClientError" });
   };
   await chat.select(session.id);
   assert.ok(posted.some(message => message.type === "messages" && message.sessionID === session.id));
   assert.equal(posted.some(message => message.type === "error"), false);
+});
+
+test("commands missing the fields of their action are rejected before reaching OpenCode", async t => {
+  const { provider, posted, onMessage, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  const interrupt = t.mock.fn(async () => ({ interrupted: true }));
+  const prompt = t.mock.fn(async () => {});
+  chat.client.sdk.session.interrupt = interrupt;
+  chat.client.sdk.session.prompt = prompt;
+  for (const message of [{ type: "stop" }, { type: "retry", sessionID: session.id }, { type: "send", text: 1 }, null]) {
+    posted.length = 0;
+    onMessage(message);
+    assert.deepEqual(posted, [{ type: "error", message: "Invalid chat request." }]);
+  }
+  assert.equal(interrupt.mock.callCount(), 0);
+  assert.equal(prompt.mock.callCount(), 0);
+});
+
+test("retry uses only the last saved prompt of the selected conversation", async t => {
+  const { provider, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const { listMessages } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  listMessages.mock.mockImplementation(async () => ({
+    data: [
+      { id: "old", type: "user", text: "Old request" },
+      { id: "last", type: "user", text: "Last request" }
+    ],
+    cursor: {}
+  }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  const prompt = t.mock.fn(async () => {});
+  chat.client.sdk.session.prompt = prompt;
+  const request = { type: "retry", sessionID: session.id, messageID: "last", text: "Ignored" };
+  await assert.rejects(chat.handle({ ...request, sessionID: "other" }), /last request changed/);
+  await assert.rejects(chat.handle({ ...request, messageID: "old" }), /last request changed/);
+  assert.equal(prompt.mock.callCount(), 0);
+  await chat.handle(request);
+  assert.deepEqual(prompt.mock.calls[0].arguments, [{ sessionID: session.id, text: "Last request" }]);
 });
 
 test("an untrusted workspace can read history but cannot mutate an OpenCode session", async t => {
@@ -372,12 +417,13 @@ test("an untrusted workspace can read history but cannot mutate an OpenCode sess
   assert.ok(posted.some(message => message.type === "messages"));
 
   const mutate = t.mock.fn();
-  Object.assign(chat.client.session, { create: mutate, prompt: mutate, switchModel: mutate, remove: mutate, interrupt: mutate });
-  chat.client.permission.reply = mutate;
+  Object.assign(chat.client.sdk.session, { create: mutate, prompt: mutate, switchModel: mutate, remove: mutate, interrupt: mutate });
+  chat.client.sdk.permission.reply = mutate;
   setChoice("Delete");
   for (const message of [
     { type: "new" },
     { type: "send", text: "Hello" },
+    { type: "retry", sessionID: session.id, messageID: "last" },
     { type: "model", modelKey: '["fixture","chat"]', sessionID: session.id },
     { type: "permission", requestID: "req_fixture", decision: "once" },
     { type: "stop", sessionID: session.id },

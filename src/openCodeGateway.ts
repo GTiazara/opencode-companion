@@ -1,0 +1,86 @@
+import type { OpenCodeClient, ModelRef } from "@opencode/client";
+import { setTimeout } from "node:timers/promises";
+
+export function supportsOpenCodeVersion(version: string): boolean {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
+  if (!match) return false;
+  return BigInt(match[1]!) >= 2n;
+}
+
+export class OpenCodeGateway {
+  constructor(private readonly sdk: OpenCodeClient, private readonly directory: string) {}
+
+  static async discover(directory: string): Promise<OpenCodeGateway | undefined> {
+    const [{ OpenCode }, { Service }] = await Promise.all([
+      import("@opencode/client"), import("@opencode/client/service")
+    ]);
+    const endpoint = await Service.discover({ version: supportsOpenCodeVersion });
+    if (endpoint) return new OpenCodeGateway(OpenCode.make({
+      baseUrl: endpoint.url, headers: Service.headers(endpoint)
+    }), directory);
+  }
+
+  listSessions() {
+    return this.sdk.session.list({ directory: this.directory, parentID: null, archived: false, limit: 100, order: "desc" });
+  }
+
+  listModels() {
+    const location = { directory: this.directory };
+    return Promise.all([this.sdk.model.list({ location, types: ["chat"] }), this.sdk.model.default({ location })]);
+  }
+
+  listMessages(sessionID: string, cursor?: string) {
+    return this.sdk.message.list(cursor ? { sessionID, cursor } : { sessionID, limit: 100, order: "asc" });
+  }
+
+  async activeSessions() {
+    try {
+      return await this.sdk.session.active();
+    } catch (error) {
+      if (error instanceof Error && error.name === "ClientError" && error.cause &&
+          typeof error.cause === "object" && "status" in error.cause && error.cause.status === 404) {
+        console.warn("OpenCode Prompt GUI: active session lookup not supported.");
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  createSession(model?: ModelRef) { return this.sdk.session.create({ location: { directory: this.directory }, model }); }
+  removeSession(sessionID: string) { return this.sdk.session.remove({ sessionID }); }
+  prompt(sessionID: string, text: string) { return this.sdk.session.prompt({ sessionID, text }); }
+  interrupt(sessionID: string) { return this.sdk.session.interrupt({ sessionID }); }
+  switchModel(sessionID: string, model: ModelRef) { return this.sdk.session.switchModel({ sessionID, model }); }
+  listPermissions(sessionID: string) { return this.sdk.permission.list({ sessionID }); }
+  replyPermission(sessionID: string, requestID: string, decision: "once" | "reject") {
+    return this.sdk.permission.reply({ sessionID, requestID, decision });
+  }
+
+  subscribe(signal: AbortSignal) { return this.sdk.event.subscribe({ signal }); }
+}
+
+export async function* subscribeWithReconnect(
+  current: () => OpenCodeGateway, reconnect: () => Promise<void>, signal: AbortSignal
+) {
+  let retry = false;
+  while (!signal.aborted) {
+    try {
+      if (retry) await reconnect();
+      for await (const event of current().subscribe(signal)) {
+        if (signal.aborted) return;
+        yield { type: "event" as const, event };
+      }
+      if (signal.aborted) return;
+      yield { type: "disconnected" as const };
+    } catch (error) {
+      if (signal.aborted) return;
+      yield { type: "disconnected" as const, error };
+    }
+    retry = true;
+    try {
+      await setTimeout(3000, undefined, { signal });
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+  }
+}

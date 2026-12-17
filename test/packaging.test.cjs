@@ -13,16 +13,22 @@ test("the VSIX includes runtime files and licenses, not project development file
   for (const required of [
     "package.json", "package.nls.json", "package.nls.fr.json", "l10n/bundle.l10n.fr.json",
     "README.md", "README.fr.md", "LICENSE", "THIRD_PARTY_NOTICES",
-    "dist/extension.js", "media/chat.js", "media/chat.css", "media/icon.svg", "media/marketplace-icon.png",
+    "dist/extension.js", "dist/chatController.js", "dist/chatWebview.js", "dist/openCodeGateway.js",
+    "media/chat.js", "media/chatProtocol.js", "media/transcriptState.js", "media/chat.css", "media/icon.svg", "media/marketplace-icon.png",
     "node_modules/@opencode/client/dist/promise/index.js",
     "node_modules/@opencode/client/dist/promise/service.js",
-    "node_modules/effect/LICENSE", "node_modules/@standard-schema/spec/LICENSE"
+    "node_modules/effect/LICENSE", "node_modules/@standard-schema/spec/LICENSE",
+    "media/markdown.js", "node_modules/markdown-it/dist/markdown-it.min.js", "node_modules/markdown-it/LICENSE",
+    "node_modules/prismjs/prism.js", "node_modules/prismjs/LICENSE",
+    ...["typescript", "json", "python", "bash"].map(language => `node_modules/prismjs/components/prism-${language}.min.js`),
+    "node_modules/punycode.js/LICENSE-MIT.txt", "node_modules/uc.micro/LICENSE.txt"
   ]) {
     assert.ok(files.includes(required), `Missing ${required}`);
   }
-  const invalid = files.filter(file =>
-    !/^(?:package\.json|package\.nls(?:\.fr)?\.json|l10n\/bundle\.l10n\.fr\.json|README(?:\.fr)?\.md|LICENSE|CHANGELOG\.md|THIRD_PARTY_NOTICES|dist\/[^/]+\.js|media\/[^/]+|node_modules\/(?:@opencode\/(?:client|schema|protocol)|@standard-schema\/spec|effect)\/(?:package\.json|LICENSE|dist\/.*\.(?:js|cjs)))$/.test(file)
-  );
+  const projectFiles = /^(?:package\.json|package\.nls(?:\.fr)?\.json|l10n\/bundle\.l10n\.fr\.json|README(?:\.fr)?\.md|LICENSE|CHANGELOG\.md|THIRD_PARTY_NOTICES|dist\/[^/]+\.js|media\/[^/]+\.(?:js|css|svg|png))$/;
+  const sdkFiles = /^node_modules\/(?:@opencode\/(?:client|schema|protocol)|@standard-schema\/spec|effect)\/(?:package\.json|LICENSE|dist\/.*\.(?:js|cjs))$/;
+  const markdownFiles = /^node_modules\/(?:(?:markdown-it|prismjs)\/(?:package\.json|LICENSE)|markdown-it\/dist\/markdown-it\.min\.js|prismjs\/(?:prism\.js|components\/prism-(?:typescript|json|python|bash)\.min\.js)|(?:argparse|(?:markdown-it\/node_modules\/)?entities|linkify-it|mdurl)\/LICENSE|punycode\.js\/LICENSE-MIT\.txt|uc\.micro\/LICENSE\.txt)$/;
+  const invalid = files.filter(file => ![projectFiles, sdkFiles, markdownFiles].some(pattern => pattern.test(file)));
   assert.deepEqual(invalid, []);
 });
 
