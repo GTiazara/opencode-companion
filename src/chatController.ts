@@ -1,8 +1,10 @@
 import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import type { SessionMessageInfo, PermissionRequest, ModelRef, SessionPromptInput } from "@opencode/client";
+import type { SessionMessageInfo, PermissionRequest, ModelRef, SessionPromptInput, SessionInfo } from "@opencode/client";
 import { activityUpdate, toChatMessages } from "./chatActivity.js";
+import { conversationMarkdown } from "./conversationExport.js";
+import { contextTokens, usageTotals, type UsageTotals } from "./conversationUsage.js";
 
 import { OpenCodeGateway, subscribeWithReconnect } from "./openCodeGateway.js";
 import { activeEditorAttachment, resolveExplorerFiles, resolveWorkspaceFile, searchWorkspaceFiles } from "./workspaceContext.js";
@@ -15,6 +17,9 @@ const maxDroppedFileBytes = 1_000_000;
 
 type PromptFile = NonNullable<SessionPromptInput["files"]>[number];
 type ContextAttachment = { id: string; label: string; kind: "file" | "terminal"; file: PromptFile; mentionText?: string };
+type UserMessage = Extract<SessionMessageInfo, { type: "user" }>;
+type SessionAction = { type: "archive" | "fork" | "compact" | "exportMarkdown"; sessionID: string } |
+  Extract<Incoming, { type: "editMessage" }>;
 
 function modelKey(model: ModelRef): string {
   return JSON.stringify([model.providerID, model.id]);
@@ -29,7 +34,7 @@ function inlineFile(name: string, mimeType: string, data: Buffer, description?: 
   };
 }
 
-function promptFilesFromMessage(message: Extract<SessionMessageInfo, { type: "user" }>): PromptFile[] | undefined {
+function promptFilesFromMessage(message: UserMessage): PromptFile[] | undefined {
   return message.files?.map(file => ({
     uri: file.source.type === "uri" ? file.source.uri : `data:${file.mime};base64,${file.data}`,
     source: file.source,
@@ -77,8 +82,17 @@ export class Chat {
   private undoablePrompt?: string;
   private refreshing?: Promise<void>;
   private readonly messageListener: vscode.Disposable;
+  private readonly usage = new Map<string, UsageTotals>();
+  private readonly contexts = new Map<string, number>();
+  private readonly compacting = new Set<string>();
+  private modelLimits = new Map<string, number>();
+  private userMessages = new Map<string, UserMessage>();
+  private changingSession = false;
 
-  constructor(private readonly webview: vscode.Webview, private readonly directory: string, private readonly diff: ChangeDiff) {
+  constructor(
+    private readonly webview: vscode.Webview, private readonly directory: string, private readonly diff: ChangeDiff,
+    private readonly panel?: { readonly visible: boolean }
+  ) {
     this.messageListener = webview.onDidReceiveMessage((message: unknown) => {
       if (!isIncoming(message)) {
         this.error(new Error(vscode.l10n.t("Invalid chat request.")));
@@ -160,26 +174,68 @@ export class Chat {
     return this.client;
   }
 
-  private async listSessions(): Promise<void> {
+  private rememberSession(session: SessionInfo): string {
+    const title = session.title || vscode.l10n.t("Untitled conversation");
+    this.sessions.add(session.id);
+    this.sessionModels.set(session.id, session.model);
+    this.sessionAgents.set(session.id, session.agent);
+    this.sessionTitles.set(session.id, title);
+    this.usage.set(session.id, usageTotals(session));
+    if (session.revert?.snapshot) this.stagedTurns.set(session.id, session.revert.messageID);
+    else this.stagedTurns.delete(session.id);
+    return title;
+  }
+
+  private async listSessions(query = ""): Promise<void> {
     const client = this.getClient();
     const epoch = this.sessionsEpoch;
-    const result = await client.listSessions();
+    const result = await client.listSessions(query || undefined);
     if (this.disposed || epoch !== this.sessionsEpoch) return;
-    this.sessions = new Set(result.data.map(session => session.id));
-    this.sessionTitles.clear();
-    this.sessionModels.clear();
-    this.sessionAgents.clear();
-    for (const session of result.data) {
-      this.sessionModels.set(session.id, session.model);
-      this.sessionAgents.set(session.id, session.agent);
-      this.sessionTitles.set(session.id, session.title || vscode.l10n.t("Untitled conversation"));
-      if (session.revert?.snapshot) this.stagedTurns.set(session.id, session.revert.messageID);
-      else this.stagedTurns.delete(session.id);
+    if (!query) {
+      // Keep the open conversation usable even when it falls outside the latest page.
+      const kept = new Set(result.data.map(session => session.id));
+      if (this.sessionID && this.sessions.has(this.sessionID)) kept.add(this.sessionID);
+      for (const map of [this.sessionTitles, this.sessionModels, this.sessionAgents, this.usage]) {
+        for (const id of map.keys()) if (!kept.has(id)) map.delete(id);
+      }
+      this.sessions = kept;
     }
+    const sessions = result.data.map(session => ({ id: session.id, title: this.rememberSession(session) }));
+    if (this.sessionID) this.postUsage(this.sessionID);
+    this.post({ type: "sessions", sessions, truncated: Boolean(result.cursor.next), ...(query ? { query } : {}) });
+  }
+
+  private forgetSession(sessionID: string): void {
+    this.sessionsEpoch++;
+    this.sessions.delete(sessionID);
+    this.sessionTitles.delete(sessionID);
+    this.stagedTurns.delete(sessionID);
+    this.sessionModels.delete(sessionID);
+    this.sessionAgents.delete(sessionID);
+    this.executions.delete(sessionID);
+    this.usage.delete(sessionID);
+    this.contexts.delete(sessionID);
+    this.compacting.delete(sessionID);
+    if (this.sessionID === sessionID) {
+      this.sessionID = undefined;
+      this.refreshVersion++;
+      this.permissionVersion++;
+      this.inboxVersion++;
+      this.inboxItems.clear();
+      this.inboxAvailable = false;
+      this.userMessages.clear();
+    }
+    this.post({ type: "deleted", sessionID });
+  }
+
+  private postUsage(sessionID: string): void {
+    if (sessionID !== this.sessionID) return;
+    const totals = this.usage.get(sessionID) ?? { tokens: 0, cost: 0 };
+    const context = this.contexts.get(sessionID);
+    const contextLimit = this.selectedModel ? this.modelLimits.get(modelKey(this.selectedModel)) : undefined;
     this.post({
-      type: "sessions",
-      sessions: result.data.map(session => ({ id: session.id, title: session.title || vscode.l10n.t("Untitled conversation") })),
-      truncated: Boolean(result.cursor.next)
+      type: "usage", sessionID, ...totals, compacting: this.compacting.has(sessionID),
+      ...(context !== undefined ? { context } : {}), ...(contextLimit ? { contextLimit } : {})
     });
   }
 
@@ -229,6 +285,10 @@ export class Chat {
       id: model.id
     })).sort((a, b) => `${a.providerID}/${a.name}`.localeCompare(`${b.providerID}/${b.name}`));
     this.models = new Map(models.map(model => [model.key, { id: model.id, providerID: model.providerID }]));
+    this.modelLimits = new Map(result.data.flatMap(model => {
+      const limit = model.limit?.context;
+      return Number.isSafeInteger(limit) && limit > 0 ? [[modelKey(model), limit] as const] : [];
+    }));
     this.defaultModel = defaultResult.data ? { id: defaultResult.data.id, providerID: defaultResult.data.providerID } : undefined;
     if (!this.selectedModel) this.selectedModel = this.defaultModel;
     this.post({ type: "models", models });
@@ -241,10 +301,10 @@ export class Chat {
       key: this.selectedModel ? modelKey(this.selectedModel) : "",
       label: this.selectedModel ? `${this.selectedModel.providerID} / ${this.selectedModel.id}` : ""
     });
+    if (this.sessionID) this.postUsage(this.sessionID);
   }
 
-  private async refreshMessages(sessionID: string): Promise<number | undefined> {
-    const version = ++this.refreshVersion;
+  private async loadMessages(sessionID: string, current: () => boolean = () => true): Promise<SessionMessageInfo[]> {
     const client = this.getClient();
     const messages: SessionMessageInfo[] = [];
     let cursor: string | undefined;
@@ -252,9 +312,17 @@ export class Chat {
       const page = await client.listMessages(sessionID, cursor);
       messages.push(...page.data);
       cursor = page.cursor.next ?? undefined;
-    } while (cursor && !this.disposed && sessionID === this.sessionID && version === this.refreshVersion);
+    } while (cursor && !this.disposed && current());
+    return messages;
+  }
+
+  private async refreshMessages(sessionID: string): Promise<number | undefined> {
+    const version = ++this.refreshVersion;
+    const client = this.getClient();
+    const messages = await this.loadMessages(sessionID, () => sessionID === this.sessionID && version === this.refreshVersion);
     if (sessionID === this.sessionID && version === this.refreshVersion) {
       const transcript = toChatMessages(messages);
+      this.userMessages = new Map(messages.flatMap(message => message.type === "user" ? [[message.id, message] as const] : []));
       const previousPrompt = this.lastPrompt;
       this.lastPrompt = undefined;
       for (let i = messages.length - 1; i >= 0; i--) {
@@ -289,6 +357,10 @@ export class Chat {
       if (this.disposed || sessionID !== this.sessionID || version !== this.refreshVersion) return;
       this.post({ type: "messages", sessionID, messages: transcript, retryID: vscode.workspace.isTrusted ? this.lastPrompt?.id : undefined,
         changeIDs: [...this.snapshots.keys()], turnChange });
+      const context = contextTokens(messages);
+      if (context === undefined) this.contexts.delete(sessionID);
+      else this.contexts.set(sessionID, context);
+      this.postUsage(sessionID);
       const latest = messages.at(-1);
       if (latest?.type === "assistant" && latest.time?.completed == null) return latest.time?.created;
     }
@@ -425,6 +497,7 @@ export class Chat {
     this.snapshots = responseSnapshots([]);
     this.undoablePrompt = undefined;
     this.lastPrompt = undefined;
+    this.userMessages.clear();
     this.selectedModel = this.sessionModels.get(sessionID) ?? this.defaultModel;
     this.selectedAgent = this.sessionAgents.get(sessionID) ?? this.defaultAgent;
     this.post({
@@ -530,6 +603,86 @@ export class Chat {
     } catch (error) {
       throw new Error(vscode.l10n.t("Could not open the linked workspace file."), { cause: error });
     }
+  }
+
+  private async sessionAction(message: SessionAction): Promise<void> {
+    const { sessionID } = message;
+    if (message.type !== "exportMarkdown" && !vscode.workspace.isTrusted) {
+      throw new Error(vscode.l10n.t("Trust this folder before changing a conversation."));
+    }
+    if (this.changingSession) throw new Error(vscode.l10n.t("Another conversation action is in progress."));
+    if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
+      throw new Error(vscode.l10n.t("Select a valid conversation first."));
+    }
+    if (message.type !== "exportMarkdown" && (this.sending || this.changingTurn || this.stopping.has(sessionID) ||
+        isRunning(this.executions.get(sessionID)) || this.compacting.has(sessionID))) {
+      throw new Error(vscode.l10n.t("Wait for the response to finish before changing this conversation."));
+    }
+    const prompt = message.type === "editMessage" ? this.userMessages.get(message.messageID) : undefined;
+    if (message.type === "editMessage" && !prompt) throw new Error(vscode.l10n.t("This message is no longer available."));
+    this.changingSession = true;
+    try {
+      const client = this.getClient();
+      const title = this.sessionTitles.get(sessionID) ?? vscode.l10n.t("Untitled conversation");
+      if (message.type === "exportMarkdown") {
+        const messages = await this.loadMessages(sessionID);
+        const content = conversationMarkdown(title, toChatMessages(messages),
+          { user: vscode.l10n.t("You"), assistant: "OpenCode", tool: vscode.l10n.t("Tool") });
+        const document = await vscode.workspace.openTextDocument({ language: "markdown", content });
+        await vscode.window.showTextDocument(document, { preview: false });
+      } else if (message.type === "archive") {
+        await client.archiveSession(sessionID);
+        this.forgetSession(sessionID);
+        await this.listSessions();
+        void this.offerUnarchive(sessionID, title).catch(error => this.error(error));
+      } else if (message.type === "compact") {
+        this.compacting.add(sessionID);
+        this.postUsage(sessionID);
+        try {
+          await client.compactSession(sessionID);
+        } catch (error) {
+          this.compacting.delete(sessionID);
+          this.postUsage(sessionID);
+          throw error;
+        }
+      } else {
+        const fork = await client.forkSession(sessionID, prompt?.id);
+        this.rememberSession(fork);
+        await this.listSessions();
+        await this.select(fork.id);
+        if (!prompt || fork.id !== this.sessionID) return;
+        for (const file of (promptFilesFromMessage(prompt) ?? []).slice(0, maxAttachments)) {
+          const { mention, ...rest } = file;
+          this.addAttachment({
+            label: mention?.text ?? file.name ?? vscode.l10n.t("Attachment"), kind: "file", file: rest,
+            ...(mention ? { mentionText: mention.text } : {})
+          });
+        }
+        this.post({ type: "draft", sessionID: fork.id, text: prompt.text });
+      }
+    } finally {
+      this.changingSession = false;
+    }
+  }
+
+  private async offerUnarchive(sessionID: string, title: string): Promise<void> {
+    const undo = vscode.l10n.t("Undo");
+    const choice = await vscode.window.showInformationMessage(vscode.l10n.t('"{0}" was archived.', title), undo);
+    if (choice !== undo || this.disposed) return;
+    await this.getClient().archiveSession(sessionID, false);
+    await this.listSessions();
+    if (this.sessions.has(sessionID)) await this.select(sessionID);
+  }
+
+  private async notifyCompletion(sessionID: string, failed: boolean): Promise<void> {
+    const title = this.sessionTitles.get(sessionID) ?? vscode.l10n.t("Untitled conversation");
+    const open = vscode.l10n.t("Open");
+    const choice = failed
+      ? await vscode.window.showWarningMessage(vscode.l10n.t('OpenCode failed to answer in "{0}".', title), open)
+      : await vscode.window.showInformationMessage(vscode.l10n.t('OpenCode finished answering in "{0}".', title), open);
+    if (choice !== open || this.disposed) return;
+    await vscode.commands.executeCommand("opencodeCompanion.chat.focus");
+    if (sessionID !== this.sessionID && this.sessions.has(sessionID)) await this.select(sessionID);
   }
 
   private async handle(message: Incoming): Promise<void> {
@@ -685,25 +838,19 @@ export class Chat {
           throw new Error(vscode.l10n.t("The conversation is no longer in the history; deletion was cancelled."));
         }
         await this.getClient().removeSession(sessionID);
-        this.sessionsEpoch++;
-        this.sessions.delete(sessionID);
-        this.sessionTitles.delete(sessionID);
-        this.stagedTurns.delete(sessionID);
-        this.sessionModels.delete(sessionID);
-        this.sessionAgents.delete(sessionID);
-        this.executions.delete(sessionID);
-        if (this.sessionID === sessionID) {
-          this.sessionID = undefined;
-          this.refreshVersion++;
-          this.permissionVersion++;
-          this.inboxVersion++;
-          this.inboxItems.clear();
-          this.inboxAvailable = false;
-        }
-        this.post({ type: "deleted", sessionID });
+        this.forgetSession(sessionID);
         await this.listSessions();
       } finally {
         this.post({ type: "deleteFinished" });
+      }
+    } else if (message.type === "searchSessions") {
+      await this.listSessions(message.query.trim().slice(0, 200));
+    } else if (message.type === "archive" || message.type === "fork" || message.type === "compact" ||
+               message.type === "editMessage" || message.type === "exportMarkdown") {
+      try {
+        await this.sessionAction(message as SessionAction);
+      } finally {
+        this.post({ type: "sessionActionFinished" });
       }
     } else if (message.type === "copy") {
       await vscode.env.clipboard.writeText(message.text);
@@ -933,11 +1080,30 @@ export class Chat {
             started: previous?.started, ended: event.created ?? Date.now(),
             detail: event.type === "session.execution.failed" ? event.data.error.message : undefined
           });
+          if (event.type !== "session.execution.interrupted" && isRunning(previous) && this.panel && !this.panel.visible) {
+            void this.notifyCompletion(sessionID, event.type === "session.execution.failed").catch(error => this.error(error));
+          }
         } else if ((event.type === "session.idle" ||
                     (event.type === "session.status" && event.data.status.type === "idle")) && isRunning(previous)) {
           this.setExecution(sessionID, { state: "finished", started: previous?.started, ended: event.created ?? Date.now() });
         }
         if (event.type === "session.agent.selected") this.sessionAgents.set(sessionID, event.data.agent);
+        if (event.type === "session.usage.updated") {
+          this.usage.set(sessionID, usageTotals(event.data));
+          this.postUsage(sessionID);
+        } else if (event.type === "session.compaction.started") {
+          this.compacting.add(sessionID);
+          this.postUsage(sessionID);
+        } else if (event.type === "session.compaction.ended" || event.type === "session.compaction.failed") {
+          this.compacting.delete(sessionID);
+          this.postUsage(sessionID);
+          if (event.type === "session.compaction.failed" && sessionID === this.sessionID) {
+            this.error(new Error(vscode.l10n.t("Compaction failed: {0}", event.data.error.message)));
+          }
+          if (event.type === "session.compaction.ended" && sessionID === this.sessionID) {
+            void this.refreshMessages(sessionID).catch(error => this.error(error));
+          }
+        }
         if (sessionID !== this.sessionID) continue;
         if (event.type === "session.inbox.enqueued" || event.type === "session.inbox.delivered" ||
             event.type === "session.inbox.cancelled" || event.type === "session.inbox.delivery.changed") {

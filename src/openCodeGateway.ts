@@ -20,8 +20,10 @@ export class OpenCodeGateway {
     }), directory);
   }
 
-  listSessions() {
-    return this.sdk.session.list({ directory: this.directory, parentID: null, archived: false, limit: 100, order: "desc" });
+  listSessions(search?: string) {
+    return this.sdk.session.list({
+      directory: this.directory, parentID: null, archived: false, limit: 100, order: "desc", ...(search ? { search } : {})
+    });
   }
 
   listModels() {
@@ -74,6 +76,11 @@ export class OpenCodeGateway {
   }
   removeSession(sessionID: string) { return this.sdk.session.remove({ sessionID }); }
   renameSession(sessionID: string, title: string) { return this.sdk.session.update({ sessionID, title }); }
+  archiveSession(sessionID: string, archived = true) { return this.sdk.session.update({ sessionID, archived }); }
+  forkSession(sessionID: string, before?: string) {
+    return this.sdk.session.fork({ sessionID, ...(before ? { before } : {}) });
+  }
+  compactSession(sessionID: string) { return this.sdk.session.compact({ sessionID }); }
   switchAgent(sessionID: string, agent: string) { return this.sdk.session.switchAgent({ sessionID, agent }); }
   prompt(sessionID: string, text: string, files?: SessionPromptInput["files"], delivery?: "queue" | "steer") {
     return this.sdk.session.prompt({ sessionID, text, ...(files?.length ? { files } : {}), ...(delivery ? { delivery } : {}) });

@@ -59,6 +59,7 @@ function setup(workspacePath = "/workspace") {
       onDidStartTerminalShellExecution: () => ({ dispose() {} }),
       showTextDocument: async () => {},
       showWarningMessage: async (...args) => { dialogs.push(args); return choice; },
+      showInformationMessage: async (...args) => { dialogs.push(args); return choice; },
       showInputBox: async options => {
         dialogs.push([options]);
         return inputValue;
@@ -608,6 +609,127 @@ test("rename validates the title and updates the conversation without changing i
   setInputValue("  ");
   await assert.rejects(chat.handle({ type: "rename", sessionID: session.id }), /cannot be empty/);
   assert.equal(renamedSessions.length, 1);
+});
+
+test("history search, archive with undo, and usage totals use the gateway", async t => {
+  const { provider, posted, dialogs, setChoice, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const used = { ...session, cost: 0.25, tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 50, write: 0 } } };
+  const other = { ...session, id: "other", title: "Other" };
+  const list = t.mock.fn(async input => ({ data: input.search ? [other] : [used, other], cursor: {} }));
+  const { renamedSessions: updates, listModels, listMessages } = stubConnection(t, chat, list);
+  listModels.mock.mockImplementation(async () => ({ data: [{ ...model, name: "Chat", enabled: true, limit: { context: 1000 } }] }));
+  listMessages.mock.mockImplementation(async () => ({ data: [
+    { id: "u1", type: "user", text: "Hi" },
+    { id: "a1", type: "assistant", content: [], tokens: { input: 300, output: 40, reasoning: 0, cache: { read: 60, write: 0 } }, time: { completed: 1 } }
+  ], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  assert.deepEqual(posted.findLast(message => message.type === "usage"),
+    { type: "usage", sessionID: session.id, tokens: 175, cost: 0.25, compacting: false, context: 400, contextLimit: 1000 });
+
+  await chat.handle({ type: "searchSessions", query: "  Oth " });
+  assert.equal(list.mock.calls.at(-1).arguments[0].search, "Oth");
+  assert.deepEqual(posted.findLast(message => message.type === "sessions"),
+    { type: "sessions", sessions: [{ id: "other", title: "Other" }], truncated: false, query: "Oth" });
+  assert.equal(chat.sessions.has(session.id), true);
+
+  setChoice("Undo");
+  await chat.handle({ type: "archive", sessionID: session.id });
+  assert.deepEqual(updates[0], { sessionID: session.id, archived: true });
+  assert.ok(posted.some(message => message.type === "deleted" && message.sessionID === session.id));
+  assert.ok(posted.some(message => message.type === "sessionActionFinished"));
+  await settle();
+  await settle();
+  assert.match(dialogs.at(-1)[0], /"Original" was archived/);
+  assert.deepEqual(updates[1], { sessionID: session.id, archived: false });
+  assert.equal(chat.sessionID, session.id);
+
+  chat.setExecution(session.id, { state: "running" });
+  await assert.rejects(chat.handle({ type: "archive", sessionID: session.id }), /Wait for the response/);
+  assert.equal(updates.length, 2);
+});
+
+test("fork and edit create a fork and restore the edited prompt with its files", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const fork = { ...session, id: "fork", title: "Original (fork)" };
+  const { listMessages } = stubConnection(t, chat, async () => ({ data: [session, fork], cursor: {} }));
+  listMessages.mock.mockImplementation(async () => ({ data: [
+    { id: "u1", type: "user", text: "Fix @src/app.ts", files: [{ name: "src/app.ts", mime: "text/plain",
+      source: { type: "uri", uri: "file:///workspace/src/app.ts" }, mention: { start: 4, end: 15, text: "@src/app.ts" } }] }
+  ], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  const forks = [];
+  chat.client.sdk.session.fork = async input => { forks.push(input); return fork; };
+
+  await chat.handle({ type: "fork", sessionID: session.id });
+  assert.deepEqual(forks[0], { sessionID: session.id });
+  assert.equal(chat.sessionID, fork.id);
+
+  await assert.rejects(chat.handle({ type: "editMessage", sessionID: fork.id, messageID: "missing" }), /no longer available/);
+  chat.setExecution(fork.id, { state: "running" });
+  await assert.rejects(chat.handle({ type: "editMessage", sessionID: fork.id, messageID: "u1" }), /Wait for the response/);
+  chat.executions.clear();
+  await chat.handle({ type: "editMessage", sessionID: fork.id, messageID: "u1" });
+  assert.deepEqual(forks[1], { sessionID: fork.id, before: "u1" });
+  assert.equal(posted.findLast(message => message.type === "attachmentAdded").label, "@src/app.ts");
+  assert.deepEqual(posted.findLast(message => message.type === "draft"), { type: "draft", sessionID: fork.id, text: "Fix @src/app.ts" });
+  const [attachment] = chat.attachments.values();
+  assert.equal(attachment.mentionText, "@src/app.ts");
+  assert.equal(attachment.file.mention, undefined);
+});
+
+test("export opens the full conversation as an unsaved Markdown document", async t => {
+  const { provider, vscode, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const { listMessages } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  listMessages.mock.mockImplementation(async input => input.cursor
+    ? { data: [{ id: "a1", type: "assistant", content: [{ type: "text", text: "Done" }], time: { created: 1, completed: 2 } }], cursor: {} }
+    : { data: [{ id: "u1", type: "user", text: "Hello" }], cursor: { next: "page2" } });
+  const opened = [];
+  vscode.workspace.isTrusted = false;
+  vscode.workspace.openTextDocument = async options => { opened.push(options); return options; };
+  await chat.handle({ type: "exportMarkdown", sessionID: session.id });
+  assert.equal(opened[0].language, "markdown");
+  assert.match(opened[0].content, /^# Original\n\n## You\n\n```text\nHello\n```\n\n## OpenCode\n\nDone\n$/);
+});
+
+test("usage, compaction and completion notifications follow OpenCode events", async t => {
+  const { provider, posted, invoked, dialogs, setChoice, setVisible, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const { events } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  events.mock.restore();
+  const data = { sessionID: session.id };
+  const stream = [
+    { type: "session.execution.started", data },
+    { type: "session.usage.updated", data: { ...data, cost: 1.5, tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } } } },
+    { type: "session.compaction.started", data: { ...data, reason: "manual" } },
+    { type: "session.compaction.ended", data: { ...data, reason: "manual", text: "Summary" } },
+    { type: "session.execution.succeeded", data },
+    { type: "session.execution.started", data },
+    { type: "session.execution.interrupted", data }
+  ];
+  chat.client.sdk.event = { subscribe: async function* ({ signal }) {
+    for (const event of stream) yield { created: 1, ...event };
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } };
+  setVisible(false);
+  setChoice("Open");
+  void chat.events();
+  for (let i = 0; i < 6; i++) await settle();
+  const usage = posted.filter(message => message.type === "usage" && message.tokens === 15);
+  assert.deepEqual(usage.slice(0, 3).map(message => message.compacting), [false, true, false]);
+  assert.equal(usage[0].cost, 1.5);
+  const notifications = dialogs.filter(([text]) => /finished answering/.test(text));
+  assert.equal(notifications.length, 1);
+  assert.match(notifications[0][0], /"Original"/);
+  assert.ok(invoked.includes("opencodeCompanion.chat.focus"));
 });
 
 test("retry uses only the last saved prompt of the selected conversation", async t => {

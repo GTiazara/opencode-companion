@@ -72,6 +72,16 @@ Never share your keys in the chat.
    Enter sends; Shift+Enter adds a line; Escape closes the open menu or stops
    the current response.
 
+OpenCode, not this extension, loads project instructions and skills. Put
+project guidance in `AGENTS.md` at the workspace root; OpenCode can also load
+nested instruction files as it explores those areas. Project skills are
+discovered from `.agents/skills/<skill-id>/SKILL.md` or
+`.opencode/skills/<skill-id>/SKILL.md` and loaded by OpenCode when relevant.
+The documented compatibility directory is `.agents` (plural); configure a
+different directory such as `.agent/skills` in OpenCode's `skills` setting.
+See the OpenCode docs for [instructions](https://opencode.ai/docs/instructions/)
+and [skills](https://opencode.ai/docs/skills/).
+
 When OpenCode provides snapshots, expand **Changed files** beneath a response
 to see added and removed line counts. Open a file from the list to compare the
 reported excerpts in the editor's native diff. In a trusted workspace you
@@ -119,6 +129,23 @@ the selected workspace.
 
 Deletion is permanent in OpenCode: it also deletes child conversations and
 interrupts any ongoing execution. It does not undo file changes already made.
+
+Type in the **History** search field to find conversations by title. The
+**⋯** menu also lets you work with the selected conversation:
+- **Fork** copies the conversation into a new one.
+- **Compact** asks OpenCode to summarize the conversation's context.
+- **Export as Markdown** opens the conversation in a new unsaved editor,
+  without reasoning or tool output.
+- **Archive** removes it from the history. The notification offers **Undo**.
+
+**Edit** on one of your messages creates a fork that stops just before it. It
+then puts the message and its files back in the composer. The original
+conversation is kept unchanged.
+
+Below the status, the chat shows the conversation's tokens and cost. It also
+shows the context size of the latest answer compared with the model's limit.
+If the panel is hidden when a response ends, a notification can open the
+conversation.
 
 In a multi-folder workspace, use **OpenCode Prompt GUI: Choose Folder** to change
 folders. The interface follows the editor language: French for French locales,
@@ -177,8 +204,12 @@ npm run package
 
 Before release, run `npm run test:vsix` on a graphical Linux desktop with
 VS Code and OpenCode 2.3.2 installed. The test installs the VSIX in a temporary
-profile, loads the isolated service's catalog before opening the panel, and
-compares the displayed models with the enabled chat models without sending a prompt.
+profile, starts an isolated OpenCode service and a deterministic local model
+fixture, then sends a prompt through the extension. It verifies that the
+service sends the workspace's `AGENTS.md` instructions to the model, advertises
+the `.agents/skills` skill and loads its contents after the skill tool is
+called. This checks OpenCode's discovery and delivery, not whether a real model
+follows the instructions. No external model account or API key is needed.
 
 Install the resulting `.vsix` in VSCodium using **Extensions: Install from
 VSIX...** in the Command Palette. To start a development window, open this

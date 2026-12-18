@@ -97,7 +97,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
       return;
     }
     const webview = view.webview;
-    this.chat = new Chat(webview, folder.uri.fsPath, this.diff);
+    this.chat = new Chat(webview, folder.uri.fsPath, this.diff, view);
     webview.html = renderChatWebview(webview, this.extensionUri);
   }
 }

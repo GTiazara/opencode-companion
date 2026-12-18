@@ -50,7 +50,8 @@ function setup(locale = "en") {
     "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop", "steer", "inbox",
     "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
     "welcome", "jump", "retry", "turn-change", "copy-status", "attachments", "attachment-status",
-    "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions"];
+    "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions",
+    "fork", "compact", "export", "archive", "history-search", "usage"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
   elements["history-delete-icon"].content = { cloneNode: () => new Element() };
   elements["file-suggestions"].hidden = true;
@@ -82,7 +83,9 @@ function setup(locale = "en") {
     droppedFileTooLarge: "Dropped files must be non-empty and no larger than 1 MB.",
     droppedFileReadFailed: "Could not read the dropped file.",
     send: "Send", queue: "Queue", steer: "Steer", cancelQueued: "Cancel queued message", noCommands: "No matching commands.",
-    invalidUpdate: "Invalid chat update."
+    invalidUpdate: "Invalid chat update.",
+    usageTokens: "{0} tokens", usageContext: "Context: {0}", usageContextLimit: "Context: {0} / {1} ({2})",
+    compacting: "Compacting...", editMessage: "Edit", noHistoryMatches: "No matching conversations."
   }).map(([key, value]) => [key, translate(value)]));
   let time = 15000;
   let tick;
@@ -565,4 +568,44 @@ test("multiple dropped URIs keep sending disabled until every file is attached",
   assert.equal(elements.submit.disabled, true);
   receive({ type: "attachmentAdded", id: "b", label: "@b.txt", kind: "file" });
   assert.equal(elements.submit.disabled, false);
+});
+
+test("history search ignores stale results, and productivity actions follow the busy state", async () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "One" }, { id: "s2", title: "Two" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1", title: "One" });
+  elements["history-search"].value = " Tw ";
+  elements["history-search"].listeners.input();
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.deepEqual({ ...posted.at(-1) }, { type: "searchSessions", query: "Tw" });
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "One" }], truncated: false, query: "T" });
+  assert.equal(posted.at(-1).type, "searchSessions");
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "One" }], truncated: false });
+  assert.equal(posted.filter(message => message.type === "searchSessions").length, 2);
+  receive({ type: "sessions", sessions: [{ id: "s2", title: "Two" }], truncated: false, query: "Tw" });
+  const rows = elements["history-list"].children.filter(row => row.getAttribute("role") === "group");
+  assert.deepEqual(rows.map(row => row.children[0].textContent), ["Two"]);
+  assert.equal(elements["conversation-title"].textContent, "One");
+
+  receive({ type: "usage", sessionID: "s1", tokens: 1234, cost: 0.5, context: 250, contextLimit: 1000, compacting: true });
+  assert.equal(elements.usage.textContent, "1,234 tokens · $0.50 · Context: 250 / 1,000 (25%) · Compacting...");
+  assert.equal(elements.usage.hidden, false);
+  assert.equal(elements.fork.disabled, true);
+  assert.equal(elements.export.disabled, false);
+  receive({ type: "usage", sessionID: "s1", tokens: 1234, cost: 0.5, compacting: false });
+  elements.fork.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "fork", sessionID: "s1" });
+  assert.equal(elements.archive.disabled, true);
+  receive({ type: "sessionActionFinished" });
+
+  receive({ type: "messages", sessionID: "s1", messages: [{ id: "u1", role: "user", text: "Hello" }] });
+  const edit = elements.messages.children[0].children[3];
+  assert.equal(edit.textContent, "Edit");
+  edit.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "editMessage", sessionID: "s1", messageID: "u1" });
+  assert.equal(edit.disabled, true);
+  receive({ type: "draft", sessionID: "s1", text: "Hello again" });
+  assert.equal(elements.input.value, "Hello again");
+  receive({ type: "sessionActionFinished" });
+  assert.equal(edit.disabled, false);
 });
