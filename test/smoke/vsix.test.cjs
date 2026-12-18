@@ -206,10 +206,19 @@ async function verifyChangeReview(t, app, window, chat, workspace, provider) {
     await dialog.getByRole("button", { name: label, exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
   };
+  const focusEditor = async () => {
+    await window.locator(".editor-group-container.active .monaco-editor:visible .view-lines .view-line")
+      .first().click({ position: { x: 15, y: 7 } });
+  };
   const saveLarge = async expected => {
     await window.locator('.tab.active.dirty[aria-label*="large.txt"]').waitFor();
+    await focusEditor();
     await window.keyboard.press("Control+s");
     assert.ok(await eventually(async () => await readFile(large, "utf8") === expected), "Unexpected saved file contents.");
+  };
+  const undoEditor = async () => {
+    await focusEditor();
+    await window.keyboard.press("Control+z");
   };
   await menu.click();
   for (const name of ["Undo file changes: large.txt", "Undo block changes: large.txt, Line 16 (+1 / −1)"]) {
@@ -220,7 +229,7 @@ async function verifyChangeReview(t, app, window, chat, workspace, provider) {
   }
   await confirm("Undo block changes: large.txt, Line 2,000 (+1 / −1)");
   await saveLarge(largeWithLocalEdit);
-  await window.keyboard.press("Control+z");
+  await undoEditor();
   await saveLarge(largeAfter);
   await confirm("Undo file changes: note.txt");
   await action("Restore file changes: note.txt").waitFor();

@@ -595,10 +595,19 @@ test("chat handles file drops, interruption, cumulative review across conversati
       await reviewDialog.getByRole("button", { name: confirmation, exact: true }).click();
       await reviewDialog.waitFor({ state: "hidden" });
     };
+    const focusEditor = async () => {
+      await window.locator(".editor-group-container.active .monaco-editor:visible .view-lines .view-line")
+        .first().click({ position: { x: 15, y: 7 } });
+    };
     const saveEditor = async (name, expected) => {
       await window.locator(`.tab.active.dirty[aria-label*="${name}"]`).waitFor();
+      await focusEditor();
       await window.keyboard.press("Control+s");
       await waitForFileContent(join(workspace, "src", name), expected);
+    };
+    const undoEditor = async () => {
+      await focusEditor();
+      await window.keyboard.press("Control+z");
     };
     const markFile = "Mark file as reviewed: src/block.ts";
     const reviewedFile = "Mark file as not reviewed: src/block.ts";
@@ -635,13 +644,14 @@ test("chat handles file drops, interruption, cumulative review across conversati
     await chat.locator("#review-menu[open]").waitFor();
     await confirmReview("Undo file changes: src/fixture.ts");
     await saveEditor("fixture.ts", `${fixtureBeforeLines.join("\n")}\n`);
-    await window.keyboard.press("Control+z");
+    await undoEditor();
     await saveEditor("fixture.ts", `${fixtureAfterLines.join("\n")}\n`);
     const undoFirst = "Undo block changes: src/block.ts, Line 2 (+1 / −1)";
     await confirmReview(undoFirst);
     await saveEditor("block.ts", originalBlock.replace("new", "old"));
-    await window.keyboard.press("Control+z");
+    await undoEditor();
     await saveEditor("block.ts", originalBlock);
+    await focusEditor();
     await window.keyboard.press("Control+Home");
     await window.keyboard.press("ArrowDown");
     await window.keyboard.press("Shift+End");
@@ -655,7 +665,7 @@ test("chat handles file drops, interruption, cumulative review across conversati
     await confirmReview("Undo block changes: src/block.ts, Line 4 (+1 / −1)");
     const editedBlock = originalBlock.replace("new", "user edit");
     await saveEditor("block.ts", editedBlock.replace("after", "before"));
-    await window.keyboard.press("Control+z");
+    await undoEditor();
     await saveEditor("block.ts", editedBlock);
 
     const addedFilePath = join(workspace, "src", "nested", "added.js");
