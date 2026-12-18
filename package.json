@@ -3,7 +3,7 @@
   "displayName": "OpenCode Prompt GUI",
   "icon": "media/marketplace-icon.png",
   "description": "%extension.description%",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "publisher": "gtiazara",
   "private": true,
   "license": "MIT",

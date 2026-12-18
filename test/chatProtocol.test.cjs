@@ -8,6 +8,9 @@ test("commands require the fields of their own variant", () => {
   assert.equal(isIncoming({ type: "stop" }), false);
   assert.ok(isIncoming({ type: "send", text: "Hello", attachmentIDs: ["file-1"] }));
   assert.equal(isIncoming({ type: "send", text: "Hello" }), false);
+  assert.ok(isIncoming({ type: "send", text: "Next", attachmentIDs: [], delivery: "steer", sessionID: "s1" }));
+  assert.equal(isIncoming({ type: "send", text: "Next", attachmentIDs: [], delivery: "invalid" }), false);
+  assert.equal(isIncoming({ type: "cancelInbox", sessionID: "s1" }), false);
   assert.ok(isIncoming({ type: "attachActive", sessionID: "" }));
   assert.equal(isIncoming({ type: "attachDroppedFile", sessionID: "", name: "x.txt", mimeType: "text/plain" }), false);
   assert.ok(isIncoming({ type: "attachDroppedUris", sessionID: "", uris: ["file:///workspace/a.py"] }));
@@ -26,6 +29,8 @@ test("snapshots and stream updates validate their nested data", () => {
   const message = { type: "activity", sessionID: "s1", id: "m1", part };
   assert.ok(isOutgoing(message));
   assert.ok(isOutgoing({ type: "agents", agents: [{ name: "plan", label: "Plan", description: "Plan the task" }] }));
+  assert.ok(isOutgoing({ type: "inbox", sessionID: "s1", supported: true, items: [{ id: "q", text: "hi", delivery: "queue" }] }));
+  assert.equal(isOutgoing({ type: "inbox", sessionID: "s1", supported: true, items: [{ id: "q", text: "hi", delivery: "bad" }] }), false);
   assert.ok(isOutgoing({ type: "selected", sessionID: "s1", title: "Conversation" }));
   assert.equal(isOutgoing({ type: "selected", sessionID: "s1" }), false);
   assert.equal(isOutgoing({ ...message, part: { ...part, ordinal: "0" } }), false);

@@ -29,7 +29,7 @@ function setup(workspacePath = "/workspace") {
     } },
     Uri: {
       joinPath: (...parts) => parts.join("/"),
-      file: fsPath => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }),
+      file: fsPath => ({ scheme: "file", fsPath, toString: () => pathToFileURL(fsPath).toString() }),
       parse: value => {
         const parsed = new URL(value);
         if (parsed.protocol !== "file:") return { scheme: parsed.protocol.slice(0, -1), fsPath: "", toString: () => value };
@@ -156,6 +156,7 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
     },
     session: {
       active: async () => ({}),
+      inbox: { list: async () => [] },
       switchModel: async input => { switches.push(input); },
       remove: async input => {
         if (removeError) throw removeError;
@@ -238,6 +239,7 @@ function stubConnection(t, chat, listSessions, active = async () => ({})) {
     chat.client = new OpenCodeGateway({
       session: {
         list: listSessions, active,
+        inbox: { list: async () => [] },
         create: async input => {
           createdSessions.push(input);
           return { id: "created", title: "Created", agent: input.agent };
@@ -463,6 +465,102 @@ test("commands missing the fields of their action are rejected before reaching O
   assert.equal(prompt.mock.callCount(), 0);
 });
 
+test("queue, steering and slash commands target the selected running session", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  const requests = [];
+  const inbox = [];
+  chat.client.sdk.command = { list: async () => ({ data: [{ name: "review", description: "Review" }] }) };
+  chat.client.sdk.session.prompt = async input => {
+    requests.push({ type: "prompt", ...input });
+    inbox.push({ id: "q1", type: "user", delivery: input.delivery, payload: { text: input.text } });
+  };
+  chat.client.sdk.session.command = async input => { requests.push({ type: "command", ...input }); };
+  chat.client.sdk.session.inbox.list = async () => inbox;
+  chat.client.sdk.session.inbox.cancel = async ({ inboxID }) => {
+    requests.push({ type: "cancel", inboxID });
+    inbox.splice(inbox.findIndex(item => item.id === inboxID), 1);
+  };
+  chat.setExecution(session.id, { state: "running" });
+  await chat.handle({ type: "searchCommands", query: "rev" });
+  assert.deepEqual(posted.findLast(message => message.type === "commandSuggestions").commands, [
+    { name: "review", description: "Review" }
+  ]);
+  await chat.handle({ type: "send", sessionID: session.id, text: "Next", attachmentIDs: [], delivery: "queue" });
+  assert.deepEqual(requests[0], { type: "prompt", sessionID: session.id, text: "Next", delivery: "queue" });
+  assert.equal(posted.findLast(message => message.type === "inbox").items[0].text, "Next");
+  chat.addAttachment({ label: "src/app.ts", kind: "file", mentionText: "@src/app.ts",
+    file: { uri: "file:///workspace/src/app.ts", source: { type: "uri", uri: "file:///workspace/src/app.ts" } } });
+  const attachmentID = posted.findLast(message => message.type === "attachmentAdded").id;
+  await chat.handle({ type: "send", sessionID: session.id, text: "/review @src/app.ts", attachmentIDs: [attachmentID], delivery: "steer" });
+  assert.deepEqual(requests[1], { type: "command", sessionID: session.id, name: "review", text: "@src/app.ts", delivery: "steer",
+    files: [{ uri: "file:///workspace/src/app.ts", source: { type: "uri", uri: "file:///workspace/src/app.ts" },
+      mention: { start: 0, end: 11, text: "@src/app.ts" } }] });
+  await chat.handle({ type: "cancelInbox", sessionID: session.id, inboxID: "q1" });
+  assert.deepEqual(requests[2], { type: "cancel", inboxID: "q1" });
+  assert.deepEqual(posted.findLast(message => message.type === "inbox").items, []);
+  await assert.rejects(chat.handle({ type: "cancelInbox", sessionID: session.id, inboxID: "q1" }), /no longer available/);
+  await assert.rejects(chat.handle({ type: "send", sessionID: "other", text: "Wrong", attachmentIDs: [], delivery: "queue" }),
+    /conversation changed/);
+});
+
+test("an older service without an inbox leaves normal chat available and rejects queued sends", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  t.mock.method(console, "error", () => {});
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  chat.client.sdk.session.inbox.list = async () => {
+    throw Object.assign(new Error("Not found"), { name: "ClientError", cause: { status: 404 } });
+  };
+  await chat.refreshInbox(session.id);
+  assert.equal(posted.findLast(message => message.type === "inbox").supported, false);
+  assert.match(posted.findLast(message => message.type === "error").message, /not supported/);
+  chat.setExecution(session.id, { state: "running" });
+  await assert.rejects(chat.handle({
+    type: "send", sessionID: session.id, text: "Next", attachmentIDs: [], delivery: "queue"
+  }), /not available/);
+  chat.executions.clear();
+  const prompts = [];
+  chat.client.sdk.session.prompt = async input => { prompts.push(input); };
+  await chat.handle({ type: "send", sessionID: session.id, text: "Hello", attachmentIDs: [] });
+  assert.equal(prompts[0].text, "Hello");
+});
+
+test("a failed inbox refresh after acceptance does not report the message as unsent", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  t.mock.method(console, "error", () => {});
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  chat.client.sdk.session.prompt = async () => {};
+  chat.client.sdk.session.inbox.list = async () => { throw new Error("Inbox unavailable"); };
+  await chat.handle({ type: "send", sessionID: session.id, text: "Hello", attachmentIDs: [] });
+  assert.ok(posted.some(message => message.type === "sent" && message.text === "Hello"));
+  assert.ok(posted.some(message => message.type === "error" && message.message === "Inbox unavailable"));
+});
+
+test("an inbox failure does not prevent restoring the running execution", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  t.mock.method(console, "error", () => {});
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }),
+    async () => ({ [session.id]: { type: "running" } }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  chat.executions.clear();
+  chat.client.sdk.session.inbox.list = async () => { throw new Error("Inbox unavailable"); };
+  await chat.refreshSession(session.id);
+  assert.equal(posted.findLast(message => message.type === "execution").execution.state, "running");
+  assert.equal(posted.findLast(message => message.type === "inbox").supported, false);
+  assert.ok(posted.some(message => message.type === "error" && message.message === "Inbox unavailable"));
+});
+
 test("the selected agent is bound to the conversation and sent through the gateway", async t => {
   const { provider, posted, dispose } = setup();
   t.after(dispose);
@@ -580,7 +678,7 @@ test("active selections and workspace mentions are sent as OpenCode file context
   await chat.handle({ type: "attachWorkspaceFile", sessionID: session.id, path: "src/app.ts" });
   const fileID = posted.findLast(message => message.type === "attachmentAdded").id;
   await chat.handle({ type: "send", text: "Read @src/app.ts", attachmentIDs: [fileID] });
-  assert.equal(prompts[1].files[0].uri, "file:///workspace/src/app.ts");
+  assert.equal(prompts[1].files[0].uri, pathToFileURL(path.resolve("/workspace", "src", "app.ts")).toString());
   assert.deepEqual(prompts[1].files[0].mention, {
     start: 5, end: 16, text: "@src/app.ts"
   });

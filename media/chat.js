@@ -20,6 +20,8 @@
   const error = document.getElementById("error");
   const input = document.getElementById("input");
   const submit = document.getElementById("submit");
+  const steer = document.getElementById("steer");
+  const inbox = document.getElementById("inbox");
   const stop = document.getElementById("stop");
   const retry = document.getElementById("retry");
   const turnChangeButton = document.getElementById("turn-change");
@@ -71,6 +73,8 @@
   const attachments = new Map();
   let pendingAttachments = 0;
   let fileMention;
+  let commandQuery;
+  let inboxSupported = false;
   let searchTimer;
   let retryID;
   let turnChange;
@@ -123,8 +127,11 @@
 
   function syncControls() {
     const busy = isBusy();
-    submit.hidden = running();
-    submit.disabled = busy || pendingAttachments > 0 || running() || stopping;
+    submit.hidden = false;
+    submit.textContent = running() ? text.queue : text.send;
+    submit.disabled = busy || pendingAttachments > 0 || (running() && !inboxSupported) || stopping;
+    steer.hidden = !running();
+    steer.disabled = submit.disabled;
     stop.hidden = !running();
     stop.disabled = stopping || !canStop || deleting;
     retry.hidden = !retryID || running();
@@ -299,11 +306,19 @@
   function dismissFileSuggestions() {
     clearTimeout(searchTimer);
     fileMention = undefined;
+    commandQuery = undefined;
     fileSuggestions.hidden = true;
   }
 
   function updateFileSuggestions() {
     dismissFileSuggestions();
+    const command = /^\/([^\s/]*)$/.exec(input.value.slice(0, input.selectionStart));
+    if (command) {
+      for (const menu of menus) menu.open = false;
+      commandQuery = command[1];
+      searchTimer = setTimeout(() => send({ type: "searchCommands", query: commandQuery }), 160);
+      return;
+    }
     const mention = activeMention();
     if (!mention) return;
     for (const menu of menus) menu.open = false;
@@ -497,6 +512,10 @@
   }
 
   function clearConversation() {
+    inboxSupported = false;
+    inbox.hidden = true;
+    inbox.replaceChildren();
+    dismissFileSuggestions();
     loadedChanges.clear();
     changeIDs.clear();
     turnChange = undefined;
@@ -716,16 +735,21 @@
     syncControls();
     send({ type: "model", modelKey: models.value, sessionID: selected });
   });
-  form.addEventListener("submit", event => {
-    event.preventDefault();
+  function submitMessage(delivery) {
     if (input.value.trim() && !submit.disabled) {
       sending = true;
       followLatest = true;
       updateScroll(0);
       syncControls();
-      send({ type: "send", text: input.value, attachmentIDs: Array.from(attachments.keys()) });
+      send({ type: "send", sessionID: selected, text: input.value, attachmentIDs: Array.from(attachments.keys()),
+        ...(delivery ? { delivery } : {}) });
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    submitMessage(running() ? "queue" : undefined);
   });
+  steer.addEventListener("click", () => { if (running() && !steer.disabled) submitMessage("steer"); });
   input.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -849,6 +873,26 @@
       stopping = message.stopping;
       canStop = message.canStop;
       showExecution();
+    } else if (message.type === "inbox" && message.sessionID === selected) {
+      inboxSupported = message.supported;
+      inbox.replaceChildren();
+      inbox.hidden = message.items.length === 0;
+      for (const item of message.items) {
+        const row = document.createElement("div");
+        row.className = "inbox-row";
+        const label = document.createElement("span");
+        label.textContent = `${item.delivery === "steer" ? text.steer : text.queue}: ${item.text}`;
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "transcript-button";
+        cancel.textContent = text.cancelQueued;
+        cancel.addEventListener("click", () => {
+          send({ type: "cancelInbox", sessionID: selected, inboxID: item.id });
+        });
+        row.append(label, cancel);
+        inbox.append(row);
+      }
+      syncControls();
     } else if (message.type === "permissions") {
       permissions.replaceChildren();
       for (const permission of message.permissions) {
@@ -870,7 +914,10 @@
       sending = false;
       if (selected === message.sessionID) {
         retryID = undefined;
-        if (!message.retry && input.value.trim() === message.text) input.value = "";
+        if (!message.retry && input.value.trim() === message.text) {
+          input.value = "";
+          dismissFileSuggestions();
+        }
         if (!message.retry) {
           attachments.clear();
           renderAttachments();
@@ -894,6 +941,33 @@
           option.addEventListener("click", () => chooseWorkspaceFile(path));
           fileSuggestions.append(option);
         }
+      }
+      fileSuggestions.hidden = false;
+    } else if (message.type === "commandSuggestions" && commandQuery === message.query && !menus.some(menu => menu.open)) {
+      fileSuggestions.replaceChildren();
+      if (!message.commands.length) {
+        const empty = document.createElement("div");
+        empty.className = "menu-empty";
+        empty.textContent = text.noCommands;
+        fileSuggestions.append(empty);
+      }
+      for (const command of message.commands) {
+        const option = document.createElement("button");
+        option.type = "button";
+        option.className = "menu-item";
+        option.setAttribute("role", "option");
+        option.textContent = `/${command.name}`;
+        if (command.description) {
+          const description = document.createElement("small");
+          description.textContent = command.description;
+          option.append(description);
+        }
+        option.addEventListener("click", () => {
+          input.setRangeText(`/${command.name} `, 0, input.selectionStart, "end");
+          dismissFileSuggestions();
+          input.focus();
+        });
+        fileSuggestions.append(option);
       }
       fileSuggestions.hidden = false;
     } else if (message.type === "attachmentAdded") {

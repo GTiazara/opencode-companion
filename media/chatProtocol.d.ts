@@ -20,7 +20,9 @@ export type Incoming =
   | ({ type: "retry"; messageID: string } & Session)
   | ({ type: "model"; modelKey: string } & Session)
   | ({ type: "agent"; agentName: string } & Session)
-  | { type: "send"; text: string; attachmentIDs: string[] }
+  | { type: "send"; text: string; attachmentIDs: string[]; sessionID?: string; delivery?: "queue" | "steer" }
+  | { type: "searchCommands"; query: string }
+  | ({ type: "cancelInbox"; inboxID: string } & Session)
   | { type: "copy"; text: string }
   | { type: "openLink"; url: string }
   | { type: "openFile"; path: string; line: number }
@@ -43,6 +45,8 @@ export type Outgoing =
   | { type: "modelSelection"; key: string; label: string }
   | { type: "agentSelection"; name: string; label: string }
   | { type: "fileSuggestions"; query: string; paths: string[] }
+  | { type: "commandSuggestions"; query: string; commands: { name: string; description?: string }[] }
+  | ({ type: "inbox"; supported: boolean; items: { id: string; text: string; delivery: "queue" | "steer" }[] } & Session)
   | { type: "attachmentAdded"; id: string; label: string; kind: "file" | "terminal"; source?: "explorer" }
   | { type: "attachmentRemoved"; id: string }
   | { type: "attachmentsCleared" | "attachmentFailed" | "terminalCaptureStarted" }

@@ -38,7 +38,14 @@ test("the packaged extension connects to a real OpenCode service", { timeout: 90
       "workbench.startupEditor": "none"
     }));
     await run(process.execPath, ["node_modules/@vscode/vsce/vsce", "package", "--out", vsix], { timeout: 30000 });
-    await run(cli, [...editorArgs, "--install-extension", vsix], { env, timeout: 15000 });
+    const installArgs = [...editorArgs, "--install-extension", vsix];
+    if (process.platform === "win32" && !/\.exe$/i.test(cli)) {
+      const command = [cli, ...installArgs].map(arg => `"${arg}"`).join(" ");
+      await run(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${command}"`],
+        { env, timeout: 15000, windowsVerbatimArguments: true });
+    } else {
+      await run(cli, installArgs, { env, timeout: 15000 });
+    }
     const { Service } = await import("@opencode/client/service");
     const file = join(env.XDG_STATE_HOME, "opencode", "service.json");
     service = spawn(opencode, ["serve", "--service", "--hostname", "127.0.0.1", "--port", "0"], {
@@ -58,10 +65,14 @@ test("the packaged extension connects to a real OpenCode service", { timeout: 90
     // Service registration can precede initialization of the workspace's model catalog.
     const { OpenCode } = await import("@opencode/client");
     const sdk = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) });
+    const directory = process.platform === "win32" ? workspace.replace(/^[A-Z]:/, drive => drive.toLowerCase()) : workspace;
+    const location = { directory };
     const listModels = () => sdk.model.list({
-      location: { directory: workspace }, types: ["chat"]
+      location, types: ["chat"]
     }, { signal: AbortSignal.timeout(15000) });
     await listModels();
+    const { data: agents } = await sdk.agent.list({ location }, { signal: AbortSignal.timeout(15000) });
+    assert.ok(agents.some(agent => agent.id === "build" && !agent.hidden), "The service should expose the Build agent.");
     app = await _electron.launch({
       executablePath: process.env.VSCODE_EXECUTABLE || "/usr/share/code/code",
       env,
@@ -88,8 +99,10 @@ test("the packaged extension connects to a real OpenCode service", { timeout: 90
     await chat.locator("#mode-plan[aria-pressed=true]").waitFor();
     await chat.locator("#new").click();
     await chat.locator("#conversation-title").filter({ hasNotText: "New conversation" }).waitFor();
-    const { data: [session] } = await sdk.session.list({ directory: workspace, limit: 1 });
-    assert.equal(session?.agent, "plan");
+    const { data: sessions } = await sdk.session.list({ limit: 2 });
+    assert.equal(sessions.length, 1, "The isolated service should contain the conversation created from the editor.");
+    const [session] = sessions;
+    assert.equal(session.agent, "plan");
     await chat.locator("#mode-build").click();
     await chat.locator("#mode-build[aria-pressed=true]").waitFor();
     assert.equal((await sdk.session.get({ sessionID: session.id })).agent, "build");

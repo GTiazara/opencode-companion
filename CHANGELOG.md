@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- Discover and run OpenCode slash commands with arguments.
+- Queue or steer messages during a response, and view or cancel pending messages.
+
 ## 0.7.1
 
 - Document the known upstream issue blocking Explorer-to-webview drops on VS Code 1.140+ (Electron 43.7.3+), and annotate the inactive Explorer URI drop code in `media/chat.js` so it can be revisited when the upstream fix ships.

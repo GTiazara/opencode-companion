@@ -87,6 +87,11 @@ partial response. The execution status is separate from the connection status.
 Expand tool steps to inspect their activity, or expand the reasoning block
 when the model provides one. Stopping does not undo file changes.
 
+Type `/` to find OpenCode commands and send one with its arguments. During a
+response, Enter queues a message; **Steer** sends it as a redirect instead.
+Pending messages are shown above the composer and can be cancelled. Queue and
+steering require support from the connected OpenCode service.
+
 Completed answers render Markdown and highlight supported code blocks. Use
 **Copy message** to copy the original text or **Copy code** for just a block.
 Scroll up to read without being pulled back down; **Jump to latest** resumes

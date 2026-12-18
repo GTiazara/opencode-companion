@@ -61,6 +61,9 @@ export class Chat {
   private agentsSupported = true;
   private refreshVersion = 0;
   private permissionVersion = 0;
+  private inboxVersion = 0;
+  private inboxItems = new Set<string>();
+  private inboxAvailable = false;
   private disposed = false;
   private ready = false;
   private finishInitialLoad!: () => void;
@@ -148,7 +151,7 @@ export class Chat {
 
   private async connect(): Promise<void> {
     const gateway = await OpenCodeGateway.discover(this.directory);
-    if (!gateway) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode 2.0.0 or newer, run 'opencode service start', then reopen the chat."));
+    if (!gateway) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode CLI 2.0.0 or newer (for example 'npm install -g @opencode/cli', or see https://opencode.ai/docs/#cli), run 'opencode service start', then reopen the chat."));
     this.client = gateway;
   }
 
@@ -356,7 +359,8 @@ export class Chat {
     const active = client.activeSessions();
     const history = this.refreshMessages(sessionID);
     const version = this.refreshVersion;
-    const [started, sessions] = await Promise.all([history, active, this.refreshPermissions(sessionID)]);
+    const inbox = this.refreshInbox(sessionID).catch(error => this.error(error));
+    const [started, sessions] = await Promise.all([history, active, this.refreshPermissions(sessionID), inbox]);
     if (this.disposed || client !== this.client || sessionID !== this.sessionID ||
         version !== this.refreshVersion || previous !== this.executions.get(sessionID) || sessions === null) return;
     if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)) {
@@ -383,6 +387,30 @@ export class Chat {
     }
   }
 
+  private async refreshInbox(sessionID: string): Promise<void> {
+    const version = ++this.inboxVersion;
+    try {
+      const items = await this.getClient().listInbox(sessionID);
+      if (this.disposed || sessionID !== this.sessionID || version !== this.inboxVersion) return;
+      const userItems = items.filter(item => item.type === "user");
+      this.inboxAvailable = true;
+      this.inboxItems = new Set(userItems.map(item => item.id));
+      this.post({ type: "inbox", sessionID, supported: true,
+        items: userItems.map(item => ({ id: item.id, text: item.payload.text, delivery: item.delivery })) });
+    } catch (error) {
+      if (this.disposed || sessionID !== this.sessionID || version !== this.inboxVersion) return;
+      this.inboxItems.clear();
+      this.inboxAvailable = false;
+      this.post({ type: "inbox", sessionID, supported: false, items: [] });
+      if (error instanceof Error && error.name === "ClientError" && error.cause &&
+          typeof error.cause === "object" && "status" in error.cause && error.cause.status === 404) {
+        this.error(new Error(vscode.l10n.t("The message queue is not supported by this OpenCode service.")));
+        return;
+      }
+      throw error;
+    }
+  }
+
   private permissionView(permission: PermissionRequest) {
     return { id: permission.id, action: permission.action, resources: permission.resources, message: permission.message };
   }
@@ -391,6 +419,9 @@ export class Chat {
     if (!this.sessions.has(sessionID)) throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
     if (this.sessionID !== sessionID && !preserveAttachments) this.clearAttachments();
     this.sessionID = sessionID;
+    this.inboxItems.clear();
+    this.inboxAvailable = false;
+    this.inboxVersion++;
     this.snapshots = responseSnapshots([]);
     this.undoablePrompt = undefined;
     this.lastPrompt = undefined;
@@ -533,6 +564,19 @@ export class Chat {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before searching workspace files."));
       const paths = await searchWorkspaceFiles(this.directory, message.query);
       this.post({ type: "fileSuggestions", query: message.query, paths });
+    } else if (message.type === "searchCommands") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before searching commands."));
+      const result = await this.getClient().listCommands();
+      const query = message.query.toLowerCase();
+      this.post({ type: "commandSuggestions", query: message.query,
+        commands: result.data.filter(command => command.name.toLowerCase().includes(query)) });
+    } else if (message.type === "cancelInbox") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before cancelling a queued message."));
+      if (message.sessionID !== this.sessionID || !this.inboxItems.has(message.inboxID)) {
+        throw new Error(vscode.l10n.t("This queued message is no longer available."));
+      }
+      await this.getClient().cancelInbox(message.sessionID, message.inboxID);
+      if (message.sessionID === this.sessionID) await this.refreshInbox(message.sessionID);
     } else if (message.type === "attachWorkspaceFile") {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
@@ -652,6 +696,9 @@ export class Chat {
           this.sessionID = undefined;
           this.refreshVersion++;
           this.permissionVersion++;
+          this.inboxVersion++;
+          this.inboxItems.clear();
+          this.inboxAvailable = false;
         }
         this.post({ type: "deleted", sessionID });
         await this.listSessions();
@@ -673,6 +720,9 @@ export class Chat {
       if (this.changingTurn) throw new Error(vscode.l10n.t("A change to this turn is already in progress."));
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before sending a message."));
       const retry = message.type === "retry";
+      if (message.type === "send" && message.sessionID !== undefined && message.sessionID !== (this.sessionID ?? "")) {
+        throw new Error(vscode.l10n.t("The conversation changed. Send the message again."));
+      }
       const prompt = this.lastPrompt;
       if (retry && (!prompt || prompt.sessionID !== this.sessionID || message.sessionID !== prompt.sessionID || message.messageID !== prompt.id)) {
         throw new Error(vscode.l10n.t("The last request changed. Refresh the conversation and try again."));
@@ -706,13 +756,33 @@ export class Chat {
         }
         if (!this.sessionID) throw new Error(vscode.l10n.t("Could not select the new conversation."));
         sessionID = this.sessionID;
-        if (isRunning(this.executions.get(sessionID)) || this.stopping.has(sessionID)) {
+        const running = isRunning(this.executions.get(sessionID));
+        const delivery = message.type === "send" ? message.delivery : undefined;
+        if (!running && delivery) {
+          throw new Error(vscode.l10n.t("The response has ended. Send the message again."));
+        }
+        if (running && delivery && !this.inboxAvailable) {
+          throw new Error(vscode.l10n.t("The message queue is not available. Refresh and try again."));
+        }
+        if (this.stopping.has(sessionID) || (running && !delivery)) {
           throw new Error(vscode.l10n.t("A response is already running."));
         }
-        this.executions.delete(sessionID);
-        this.postExecution(sessionID);
-        await this.getClient().prompt(sessionID, text, files);
-        this.lastPrompt = { sessionID, id: "", text, ...(files.length ? { files } : {}) };
+        if (!running) {
+          this.executions.delete(sessionID);
+          this.postExecution(sessionID);
+        }
+        const command = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(text);
+        if (command) {
+          const argumentsText = command[2] ?? "";
+          const commandFiles = files.map(file => {
+            if (!file.mention) return file;
+            const { mention, ...rest } = file;
+            const start = argumentsText.indexOf(mention.text);
+            return start < 0 ? rest : { ...rest, mention: { ...mention, start, end: start + mention.text.length } };
+          });
+          await this.getClient().command(sessionID, command[1]!, argumentsText, commandFiles, delivery);
+        } else await this.getClient().prompt(sessionID, text, files, delivery);
+        if (!delivery) this.lastPrompt = { sessionID, id: "", text, ...(files.length ? { files } : {}) };
         if (message.type === "send" && message.attachmentIDs.length) {
           for (const id of message.attachmentIDs) this.attachments.delete(id);
           this.post({ type: "attachmentsCleared" });
@@ -721,7 +791,13 @@ export class Chat {
         this.sending = false;
       }
       this.post({ type: "sent", text, sessionID, retry });
-      if (sessionID === this.sessionID) await this.refreshMessages(sessionID);
+      if (sessionID === this.sessionID) {
+        try {
+          await Promise.all([this.refreshMessages(sessionID), this.refreshInbox(sessionID)]);
+        } catch (error) {
+          this.error(error);
+        }
+      }
     } else if (message.type === "stop") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before stopping a response."));
       const sessionID = this.sessionID;
@@ -863,6 +939,10 @@ export class Chat {
         }
         if (event.type === "session.agent.selected") this.sessionAgents.set(sessionID, event.data.agent);
         if (sessionID !== this.sessionID) continue;
+        if (event.type === "session.inbox.enqueued" || event.type === "session.inbox.delivered" ||
+            event.type === "session.inbox.cancelled" || event.type === "session.inbox.delivery.changed") {
+          void this.refreshInbox(sessionID).catch(error => this.error(error));
+        }
         if (activity) this.post({ type: "activity", sessionID, ...activity });
         if (event.type === "session.model.selected") {
           this.sessionModels.set(sessionID, event.data.model);
