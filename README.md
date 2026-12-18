@@ -85,11 +85,17 @@ different directory such as `.agent/skills` in OpenCode's `skills` setting.
 See the OpenCode docs for [instructions](https://opencode.ai/docs/instructions/)
 and [skills](https://opencode.ai/docs/skills/).
 
-When OpenCode provides snapshots, expand **Changed files** beneath a response
-to see added and removed line counts. Use **Review conversation changes** to
-browse the cumulative file tree, open complete diffs in VS Code's native
-multi-file editor, and mark files or blocks as reviewed. Review decisions are
-kept separately for each conversation and workspace.
+When OpenCode provides snapshots, a compact changed-files panel stays above the
+composer with the file count, total added and removed lines, and each file's
+status, folder, +/− counts, reviewed state, undo/restore and open-diff actions.
+Use its header to collapse or expand it, **Keep all** to mark every file and
+block as reviewed, and **Open diffs** to open all complete diffs. The panel loads
+in the background and stays hidden if the diff API is unavailable. Expand
+**Changed files** beneath a response to see counts for that response only. Use
+**Review conversation changes** to browse the cumulative file tree, open complete
+diffs in VS Code's native multi-file editor, and mark files or blocks as
+reviewed. Review decisions are kept separately for each conversation and
+workspace.
 
 In a trusted workspace, **Undo file changes** and **Undo block changes** restore
 the selected content after confirmation. For text edits, Ctrl+Z in the editor

@@ -88,12 +88,19 @@ paramètre `skills` d'OpenCode. Voir la documentation OpenCode sur les
 [instructions](https://opencode.ai/docs/instructions/) et les
 [skills](https://opencode.ai/docs/skills/).
 
-Si OpenCode fournit des instantanés, dépliez **Fichiers modifiés** sous une
-réponse pour voir le nombre de lignes ajoutées et supprimées. **Examiner les
-modifications de la conversation** affiche l'arborescence cumulative, ouvre
-les diffs complets dans l'éditeur multi-fichiers natif de VS Code et permet de
-marquer un fichier ou un bloc comme relu. Les décisions sont conservées
-séparément pour chaque conversation et espace de travail.
+Si OpenCode fournit des instantanés, un panneau compact des fichiers modifiés
+reste au-dessus du composeur avec le nombre de fichiers, le total des lignes
+ajoutées et supprimées, ainsi que le statut, le dossier, les compteurs +/−,
+l'état relu et les actions annuler/restaurer et ouvrir le diff de chaque fichier.
+Utilisez son en-tête pour le replier ou le déplier, **Tout garder** pour marquer
+tous les fichiers et blocs comme relus, et **Ouvrir les diffs** pour ouvrir tous
+les diffs complets. Le panneau se charge en arrière-plan et reste masqué si
+l'API de diff est indisponible. Dépliez **Fichiers modifiés** sous une réponse
+pour voir uniquement les compteurs de cette réponse. **Examiner les modifications
+de la conversation** affiche l'arborescence cumulative, ouvre les diffs complets
+dans l'éditeur multi-fichiers natif de VS Code et permet de marquer un fichier
+ou un bloc comme relu. Les décisions sont conservées séparément pour chaque
+conversation et espace de travail.
 
 Dans un dossier de confiance, **Annuler les changements du fichier** et
 **Annuler les changements du bloc** restaurent le contenu ciblé après

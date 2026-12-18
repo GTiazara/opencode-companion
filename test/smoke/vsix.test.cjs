@@ -151,6 +151,17 @@ async function verifyChangeReview(t, app, window, chat, workspace, provider) {
   assert.equal(await readFile(large, "utf8"), largeAfter);
   assert.equal(await chat.locator("#messages").getByText("Changed files", { exact: true }).count(), 2);
 
+  const quick = chat.locator("#quick-review");
+  await quick.waitFor();
+  assert.equal(await quick.locator("#quick-review-summary").textContent(), "3 files changed");
+  assert.deepEqual(await quick.locator("#quick-review-totals > span").allTextContents(), ["+3", "−2"]);
+  assert.equal(await quick.locator(".quick-review-file").count(), 3);
+  const quickLarge = quick.getByRole("button", { name: "large.txt: Open file diff (+2 / −2)", exact: true });
+  assert.deepEqual(await quickLarge.locator(".quick-review-counts > span").allTextContents(), ["+2", "−2"]);
+  assert.equal(await quick.locator(".quick-review-file-main").filter({ hasText: "image.bin" }).getAttribute("title"),
+    "image.bin — No text diff is available.");
+  await quick.getByRole("button", { name: "Undo file changes: large.txt", exact: true }).waitFor();
+
   const menu = chat.locator("#review-button");
   const review = chat.locator("#review-files");
   const action = name => review.getByRole("button", { name, exact: true });
@@ -163,6 +174,7 @@ async function verifyChangeReview(t, app, window, chat, workspace, provider) {
   await review.getByText("Added · No text diff is available.", { exact: true }).waitFor();
   await action("Mark file as reviewed: large.txt").click();
   await action("Mark file as not reviewed: large.txt").waitFor();
+  await quick.getByRole("button", { name: "Mark file as not reviewed: large.txt", exact: true }).waitFor();
   await action("Mark block as reviewed: large.txt, Line 2,000 (+1 / −1)").click();
   await action("Mark block as not reviewed: large.txt, Line 2,000 (+1 / −1)").waitFor();
   await action("large.txt: Open file diff").click();
@@ -212,9 +224,11 @@ async function verifyChangeReview(t, app, window, chat, workspace, provider) {
   await saveLarge(largeAfter);
   await confirm("Undo file changes: note.txt");
   await action("Restore file changes: note.txt").waitFor();
+  await quick.getByRole("button", { name: "Restore file changes: note.txt", exact: true }).waitFor();
   await assert.rejects(readFile(note), { code: "ENOENT" });
   await confirm("Restore file changes: note.txt", "Restore changes");
   await action("Undo file changes: note.txt").waitFor();
+  await quick.getByRole("button", { name: "Undo file changes: note.txt", exact: true }).waitFor();
   assert.equal(await readFile(note, "utf8"), "no final newline");
   assert.equal(await alert.textContent(), "");
   t.diagnostic("Verified two real turns, both 4,000-line diff sides, binary handling, review decisions, an intervening local edit, block undo, Ctrl+Z and file restore.");

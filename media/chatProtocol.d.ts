@@ -31,8 +31,9 @@ export type Incoming =
   | ({ type: "agent"; agentName: string } & Session)
   | { type: "send"; text: string; attachmentIDs: string[]; sessionID?: string; delivery?: "queue" | "steer" }
   | { type: "searchCommands"; query: string }
-  | ({ type: "loadReview" } & Session)
+  | ({ type: "loadReview"; background?: boolean } & Session)
   | ({ type: "reviewDecision"; path: string; target: "file" | "block"; id: string; reviewed: boolean } & Session)
+  | ({ type: "reviewAll"; reviewed: boolean } & Session)
   | ({ type: "undoReviewFile"; path: string } & Session)
   | ({ type: "undoReviewBlock"; path: string; blockID: string } & Session)
   | ({ type: "restoreReviewFile"; path: string } & Session)
@@ -77,6 +78,7 @@ export type Outgoing =
   | ({ type: "responseChanges"; messageID: string; files: ChangedFile[] } & Session)
   | ({ type: "conversationChanges"; files: ReviewFile[] } & Session)
   | ({ type: "reviewActionFinished" } & Session)
+  | ({ type: "reviewLoadFailed"; message: string } & Session)
   | ({ type: "turnChangeFinished" } & Session)
   | ({ type: "activity"; id: string; part: Part; append?: boolean } & Session)
   | ({ type: "execution"; execution?: Execution; stopping: boolean; canStop: boolean } & Session)

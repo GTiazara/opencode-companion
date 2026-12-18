@@ -99,7 +99,7 @@ function openCodeFixture() {
   const permissions = [];
   const inbox = [];
   let running = false;
-  let missingDiff = true;
+  let missingDiff = 2;
   const agents = [
     { id: "build", name: "Build", description: "Implement changes", mode: "primary", hidden: false },
     { id: "plan", name: "Plan", description: "Plan the work", mode: "primary", hidden: false }
@@ -155,8 +155,8 @@ function openCodeFixture() {
           snapshot: { start: "other_before", end: "other_after", files: [blockPath] } }
       ], cursor: {} });
       case `GET ${otherSessionPath}/diff`:
-        if (missingDiff) {
-          missingDiff = false;
+        if (missingDiff > 0) {
+          missingDiff--;
           return response.writeHead(404).end("No diff API");
         }
         if (url.searchParams.get("from") !== "msg_other" || url.searchParams.get("to") !== "msg_other") {
@@ -565,6 +565,22 @@ test("chat handles file drops, interruption, cumulative review across conversati
     };
     await chat.getByRole("button", { name: "Refresh", exact: true }).click();
     await transcript.getByText("Earlier answer", { exact: true }).waitFor({ state: "attached" });
+    const quick = chat.locator("#quick-review");
+    await quick.waitFor();
+    assert.equal(await quick.locator("#quick-review-summary").textContent(), "6 files changed");
+    assert.deepEqual(await quick.locator("#quick-review-totals > span").allTextContents(), ["+5", "−5"]);
+    assert.equal(await quick.locator(".quick-review-file").count(), 6);
+    const quickFixture = quick.getByRole("button", { name: "src/fixture.ts: Open file diff (+1 / −1)", exact: true });
+    assert.deepEqual(await quickFixture.locator(".quick-review-counts > span").allTextContents(), ["+1", "−1"]);
+    assert.equal(await quick.locator(".quick-review-file-main").filter({ hasText: "image.bin" }).getAttribute("title"),
+      "src/image.bin — No text diff is available.");
+    await quick.getByRole("button", { name: "Undo file changes: src/fixture.ts", exact: true }).waitFor();
+    const quickToggle = quick.locator("#quick-review-toggle");
+    await quickToggle.click();
+    assert.equal(await quick.locator("#quick-review-files").isHidden(), true);
+    assert.equal(await quickToggle.getAttribute("aria-expanded"), "false");
+    await quickToggle.click();
+    await quick.locator("#quick-review-files").waitFor();
     await transcript.getByText("Changed files", { exact: true }).last().click();
     await transcript.getByRole("button", { name: "src/block.ts (+1 / −1)" }).waitFor();
     await transcript.getByRole("button", { name: "src/fixture.ts (+1 / −1)" }).click();
@@ -607,6 +623,7 @@ test("chat handles file drops, interruption, cumulative review across conversati
     }
     await reviewAction(markFile).click();
     await reviewAction(reviewedFile).waitFor();
+    await quick.getByRole("button", { name: reviewedFile, exact: true }).waitFor();
     await reviewAction(markBlock).click();
     await reviewAction(reviewedBlock).waitFor();
     await reviewAction("src/nested/added.js: Open file diff").waitFor();
@@ -707,6 +724,8 @@ test("chat handles file drops, interruption, cumulative review across conversati
     await historyButton.click();
     await chat.getByRole("button", { name: "Older conversation", exact: true }).click();
     await transcript.getByText("Other response", { exact: true }).waitFor();
+    await quick.waitFor({ state: "hidden" });
+    assert.equal(await alert.textContent(), "");
     await reviewButton.click();
     await review.getByText("File diffs are not available from this OpenCode service.", { exact: true }).waitFor();
     assert.equal(await input.isEnabled(), true);
@@ -714,11 +733,15 @@ test("chat handles file drops, interruption, cumulative review across conversati
     await reviewButton.click();
     await review.getByText("src", { exact: true }).click();
     assert.equal(await review.locator(".review-file").count(), 1);
+    await quick.waitFor();
+    assert.equal(await quick.locator("#quick-review-summary").textContent(), "1 file changed");
+    assert.deepEqual(await quick.locator("#quick-review-totals > span").allTextContents(), ["+2", "−2"]);
     await reviewAction(markFile).waitFor();
     await reviewAction(markBlock).waitFor();
     await historyButton.click();
     await chat.getByRole("button", { name: "Renamed outside VS Code", exact: true }).click();
     await transcript.getByText("Earlier answer", { exact: true }).waitFor({ state: "attached" });
+    await quick.getByRole("button", { name: reviewedFile, exact: true }).waitFor();
     await reviewButton.click();
     await review.getByText("src", { exact: true }).click();
     await reviewAction(reviewedFile).waitFor();

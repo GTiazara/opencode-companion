@@ -29,8 +29,9 @@
     agent: { ...session, agentName: string },
     send: { ...text, attachmentIDs: array(string), sessionID: optional(string), delivery: optional(oneOf("queue", "steer")) },
     searchCommands: { query: string }, cancelInbox: { ...session, inboxID: string },
-    loadReview: session, reviewDecision: { ...session, path: string, target: oneOf("file", "block"),
-      id: string, reviewed: boolean }, undoReviewFile: { ...session, path: string },
+    loadReview: { ...session, background: optional(boolean) }, reviewDecision: { ...session, path: string, target: oneOf("file", "block"),
+      id: string, reviewed: boolean }, reviewAll: { ...session, reviewed: boolean },
+    undoReviewFile: { ...session, path: string },
     undoReviewBlock: { ...session, path: string, blockID: string }, restoreReviewFile: { ...session, path: string },
     openReview: session, openReviewFile: { ...session, path: string },
     copy: text, openLink: { url: string }, openFile: { path: string, line: Number.isInteger },
@@ -78,7 +79,7 @@
         id: string, line: value => count(value) && value > 0, additions: count, deletions: count, reviewed: boolean
       }))
     })) },
-    reviewActionFinished: session,
+    reviewActionFinished: session, reviewLoadFailed: { ...session, message: string },
     turnChangeFinished: session,
     activity: { ...session, id: string, part, append: optional(boolean) },
     execution: { ...session, stopping: boolean, canStop: boolean, execution: optional(shape({

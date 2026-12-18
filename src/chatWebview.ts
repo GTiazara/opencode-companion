@@ -48,6 +48,14 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     noResponseChanges: vscode.l10n.t("No changed files for this response."),
     reviewChanges: vscode.l10n.t("Review conversation changes"),
     openAllChanges: vscode.l10n.t("Open all complete diffs"),
+    quickReviewOne: vscode.l10n.t("1 file changed"),
+    quickReviewMany: vscode.l10n.t("{0} files changed", "{0}"),
+    quickReviewKeepAll: vscode.l10n.t("Keep all"),
+    quickReviewAllReviewed: vscode.l10n.t("All reviewed"),
+    quickReviewKeepAllDetail: vscode.l10n.t("Mark all files and blocks as reviewed"),
+    quickReviewOpen: vscode.l10n.t("Open diffs"),
+    quickReviewExpand: vscode.l10n.t("Expand changed files"),
+    quickReviewCollapse: vscode.l10n.t("Collapse changed files"),
     loadingChanges: vscode.l10n.t("Loading changes..."),
     noConversationChanges: vscode.l10n.t("No changes in this conversation."),
     added: vscode.l10n.t("Added"),
@@ -202,6 +210,16 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <section id="inbox" class="inbox" aria-label="${escapeHtml(text.queuedMessages)}" hidden></section>
     <div id="welcome" class="welcome"><div class="welcome-icon" aria-hidden="true">&lt;/&gt;</div><strong>${escapeHtml(text.welcome)}</strong>
     <p>${escapeHtml(text.welcomeDetail)}</p></div>
+    <section id="quick-review" class="quick-review" aria-label="${escapeHtml(text.responseChanges)}" hidden>
+    <div class="quick-review-header">
+    <button id="quick-review-toggle" class="quick-review-toggle" type="button" aria-expanded="true">
+    <span class="quick-review-chevron" aria-hidden="true">&#x25BE;</span>
+    <span id="quick-review-summary"></span>
+    <span id="quick-review-totals" class="quick-review-totals"></span></button>
+    <button id="quick-review-keep" class="quick-review-action quick-review-primary" type="button" title="${escapeHtml(text.quickReviewKeepAllDetail)}" aria-label="${escapeHtml(text.quickReviewKeepAllDetail)}">${escapeHtml(text.quickReviewKeepAll)}</button>
+    <button id="quick-review-open" class="quick-review-action" type="button" title="${escapeHtml(text.openAllChanges)}" aria-label="${escapeHtml(text.quickReviewOpen)}">${escapeHtml(text.quickReviewOpen)}</button>
+    </div>
+    <div id="quick-review-files" class="quick-review-files" role="list"></div></section>
     <form id="form">
     <div class="composer-context">
     <details id="context-menu" class="popover" name="chat-menu"><summary id="attach-button" class="icon-button" title="${escapeHtml(text.addContext)}" aria-label="${escapeHtml(text.addContext)}">&#xFF0B;</summary>

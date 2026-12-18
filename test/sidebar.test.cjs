@@ -684,6 +684,49 @@ test("review decisions persist across panel recreation and stay isolated by conv
   assert.equal(updated.blocks[0].reviewed, false);
 });
 
+test("reviewAll keeps every file and block and background review failures stay quiet", async t => {
+  const { provider, posted, dispose, reviewStorageValues } = setup("/workspace/project");
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  chat.client.sdk.session.get = async () => ({});
+  chat.client.sdk.message.list = async () => reviewMessages(["src/app.ts"]);
+  chat.client.sdk.session.diff = async () => [{
+    file: "src/app.ts", status: "modified", additions: 1, deletions: 1,
+    patch: "@@ -1 +1 @@\n-old\n+new\n"
+  }];
+  await chat.handle({ type: "select", sessionID: session.id });
+  posted.length = 0;
+  await chat.handle({ type: "loadReview", sessionID: session.id });
+  const file = posted.find(message => message.type === "conversationChanges").files[0];
+  await chat.handle({ type: "reviewAll", sessionID: session.id, reviewed: true });
+  const kept = posted.findLast(message => message.type === "conversationChanges").files[0];
+  assert.equal(kept.reviewed, true);
+  assert.equal(kept.blocks[0].reviewed, true);
+  const saved = [...reviewStorageValues.values().next().value];
+  assert.equal(saved.length, 2);
+  assert.ok(saved.includes(file.blocks[0].id));
+  assert.ok(saved.every(id => /^[a-f0-9]+$/.test(id)));
+  await chat.handle({ type: "reviewAll", sessionID: session.id, reviewed: false });
+  const cleared = posted.findLast(message => message.type === "conversationChanges").files[0];
+  assert.equal(cleared.reviewed, false);
+  assert.equal(cleared.blocks[0].reviewed, false);
+  assert.equal(reviewStorageValues.size, 0);
+
+  chat.client.sdk.session.diff = async () => {
+    throw Object.assign(new Error("Not found"), { name: "ClientError", cause: { status: 404 } });
+  };
+  await chat.handle({ type: "refresh" });
+  posted.length = 0;
+  await chat.handle({ type: "loadReview", sessionID: session.id, background: true });
+  assert.equal(posted.some(message => message.type === "error"), false);
+  const failure = posted.find(message => message.type === "reviewLoadFailed");
+  assert.equal(failure?.sessionID, session.id);
+  assert.match(failure?.message ?? "", /File diffs are not available/);
+  await assert.rejects(chat.handle({ type: "loadReview", sessionID: session.id }), /File diffs are not available/);
+});
+
 test("review undo restores modified, added, and deleted files and exposes a safe file restore", async t => {
   const directory = await mkdtemp(path.join(tmpdir(), "opencode-review-undo-"));
   await mkdir(path.join(directory, "src"), { recursive: true });

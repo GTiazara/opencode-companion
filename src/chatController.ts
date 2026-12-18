@@ -449,8 +449,18 @@ export class Chat {
     return this.reviewFiles ??= files;
   }
 
-  private async loadReviewChanges(sessionID: string): Promise<void> {
-    const files = await this.ensureReviewFiles(sessionID);
+  private async loadReviewChanges(sessionID: string, background = false): Promise<void> {
+    let files: Map<string, FileChange>;
+    try {
+      files = await this.ensureReviewFiles(sessionID);
+    } catch (error) {
+      if (!background) throw error;
+      this.post({
+        type: "reviewLoadFailed", sessionID,
+        message: error instanceof Error ? error.message : String(error)
+      });
+      return;
+    }
     const decisions = new Set(this.reviewStorage.get<string[]>(reviewStateKey(this.directory, sessionID), []));
     this.post({
       type: "conversationChanges", sessionID,
@@ -466,6 +476,21 @@ export class Chat {
         }))
       })).sort((left, right) => left.path.localeCompare(right.path))
     });
+  }
+
+  private async setAllReviewDecisions(sessionID: string, reviewed: boolean): Promise<void> {
+    const files = await this.ensureReviewFiles(sessionID);
+    const key = reviewStateKey(this.directory, sessionID);
+    const decisions = new Set(this.reviewStorage.get<string[]>(key, []));
+    for (const file of files.values()) {
+      const ids = [file.id, ...(typeof file.diff === "string" ? [] : file.diff.blocks.map(block => block.id))];
+      for (const id of ids) {
+        if (reviewed) decisions.add(id);
+        else decisions.delete(id);
+      }
+    }
+    await this.reviewStorage.update(key, decisions.size ? [...decisions] : undefined);
+    await this.loadReviewChanges(sessionID);
   }
 
   private async setReviewDecision(
@@ -1004,12 +1029,14 @@ export class Chat {
         throw error;
       }
     } else if (message.type === "loadReview") {
-      await this.loadReviewChanges(message.sessionID);
-    } else if (message.type === "reviewDecision" || message.type === "undoReviewFile" ||
+      await this.loadReviewChanges(message.sessionID, Boolean(message.background));
+    } else if (message.type === "reviewDecision" || message.type === "reviewAll" || message.type === "undoReviewFile" ||
                message.type === "undoReviewBlock" || message.type === "restoreReviewFile") {
       try {
         if (message.type === "reviewDecision") {
           await this.setReviewDecision(message.sessionID, message.path, message.target, message.id, message.reviewed);
+        } else if (message.type === "reviewAll") {
+          await this.setAllReviewDecisions(message.sessionID, message.reviewed);
         } else {
           await this.editReview(message);
         }

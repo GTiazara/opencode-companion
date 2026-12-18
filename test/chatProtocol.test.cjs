@@ -26,7 +26,11 @@ test("commands require the fields of their own variant", () => {
   assert.ok(isIncoming({ type: "searchSessions", query: "bug" }));
   assert.equal(isIncoming({ type: "archive" }), false);
   assert.ok(isIncoming({ type: "loadReview", sessionID: "s1" }));
+  assert.ok(isIncoming({ type: "loadReview", sessionID: "s1", background: true }));
+  assert.equal(isIncoming({ type: "loadReview", sessionID: "s1", background: "yes" }), false);
   assert.equal(isIncoming({ type: "loadReview" }), false);
+  assert.ok(isIncoming({ type: "reviewAll", sessionID: "s1", reviewed: true }));
+  assert.equal(isIncoming({ type: "reviewAll", sessionID: "s1", reviewed: "yes" }), false);
   assert.ok(isIncoming({ type: "reviewDecision", sessionID: "s1", path: "src/app.ts",
     target: "block", id: "block-1", reviewed: true }));
   assert.equal(isIncoming({ type: "reviewDecision", sessionID: "s1", path: "src/app.ts",
@@ -67,6 +71,8 @@ test("snapshots and stream updates validate their nested data", () => {
     ...reviewFile, blocks: [{ id: "block-1", line: 0, additions: 1, deletions: 1, reviewed: true }]
   }] }), false);
   assert.ok(isOutgoing({ type: "reviewActionFinished", sessionID: "s1" }));
+  assert.ok(isOutgoing({ type: "reviewLoadFailed", sessionID: "s1", message: "Unavailable" }));
+  assert.equal(isOutgoing({ type: "reviewLoadFailed", sessionID: "s1" }), false);
   assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1",
     files: [{ ...reviewFile, status: "unknown" }] }), false);
   assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1",

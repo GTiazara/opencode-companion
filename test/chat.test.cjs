@@ -70,6 +70,8 @@ function setup(locale = "en") {
     "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop", "steer", "inbox",
     "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
     "welcome", "jump", "retry", "turn-change", "review-menu", "review-button", "review-files", "open-review-all",
+    "quick-review", "quick-review-toggle", "quick-review-summary", "quick-review-totals", "quick-review-files",
+    "quick-review-keep", "quick-review-open",
     "copy-status", "attachments", "attachment-status",
     "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions",
     "fork", "compact", "export", "archive", "history-search", "usage"];
@@ -77,6 +79,7 @@ function setup(locale = "en") {
   elements["history-delete-icon"].content = { cloneNode: () => new Element() };
   elements["file-suggestions"].hidden = true;
   elements["attachment-status"].hidden = true;
+  elements["quick-review"].hidden = true;
   const posted = [];
   const listeners = new Map();
   const captures = new Map();
@@ -106,6 +109,10 @@ function setup(locale = "en") {
     send: "Send", queue: "Queue", steer: "Steer", cancelQueued: "Cancel queued message", noCommands: "No matching commands.",
     invalidUpdate: "Invalid chat update.",
     reviewChanges: "Review conversation changes", openAllChanges: "Open all complete diffs",
+    quickReviewOne: "1 file changed", quickReviewMany: "{0} files changed",
+    quickReviewKeepAll: "Keep all", quickReviewAllReviewed: "All reviewed",
+    quickReviewKeepAllDetail: "Mark all files and blocks as reviewed", quickReviewOpen: "Open diffs",
+    quickReviewExpand: "Expand changed files", quickReviewCollapse: "Collapse changed files",
     loadingChanges: "Loading changes...", noConversationChanges: "No changes in this conversation.",
     added: "Added", modified: "Modified", deleted: "Deleted", openFileDiff: "Open file diff",
     incompleteDiff: "The full diff is unavailable.", noTextDiff: "No text diff is available.",
@@ -699,6 +706,15 @@ test("conversation review labels file status, blocks and the replacement restore
     blocks: [{ id: "block-fr", line: 1, additions: 3, deletions: 0, reviewed: false }]
   };
   receive({ type: "conversationChanges", sessionID: "s1", files: [file] });
+  assert.equal(elements["quick-review"].hidden, false);
+  assert.equal(elements["quick-review-summary"].textContent, "1 fichier modifié");
+  assert.equal(elements["quick-review-keep"].textContent, "Tout garder");
+  assert.equal(elements["quick-review-open"].textContent, "Ouvrir les diffs");
+  const quickRow = elements["quick-review-files"].children[0];
+  assert.equal(quickRow.children[0].attributes["aria-label"],
+    "src/ajoute.ts: Ouvrir le diff du fichier (+3 / −0)");
+  assert.equal(quickRow.children[1].attributes["aria-label"], "Annuler les changements du fichier : src/ajoute.ts");
+  assert.equal(quickRow.children[2].attributes["aria-label"], "Marquer le fichier comme relu : src/ajoute.ts");
   const row = elements["review-files"].children[0].children[1].children[0];
   assert.equal(row.children[0].attributes["aria-label"], "src/ajoute.ts: Ouvrir le diff du fichier");
   assert.equal(row.children[1].textContent, "Ajouté · Ouvrir le diff du fichier");
@@ -715,4 +731,103 @@ test("conversation review labels file status, blocks and the replacement restore
   assert.equal(restoreButton.attributes["aria-label"], "Restaurer les changements du fichier : src/ajoute.ts");
   restoreButton.click();
   assert.deepEqual({ ...posted.at(-1) }, { type: "restoreReviewFile", sessionID: "s1", path: "src/ajoute.ts" });
+});
+
+test("quick change list shows per-file counts, keeps all and opens diffs", () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "One" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1", title: "One" });
+  const files = [
+    {
+      path: "src/app.ts", status: "modified", additions: 2, deletions: 1,
+      textDiff: true, complete: true, reviewed: false, restoreAvailable: false,
+      blocks: [{ id: "block-1", line: 7, additions: 2, deletions: 1, reviewed: false }]
+    },
+    {
+      path: "assets/logo.png", status: "added", additions: 0, deletions: 0,
+      textDiff: false, complete: false, reviewed: false, restoreAvailable: false, blocks: []
+    }
+  ];
+  receive({ type: "conversationChanges", sessionID: "s1", files });
+  assert.equal(elements["quick-review"].hidden, false);
+  assert.equal(elements["quick-review-summary"].textContent, "2 files changed");
+  assert.deepEqual(elements["quick-review-totals"].children.map(child => child.textContent), ["+2", "−1"]);
+  assert.equal(elements["quick-review-files"].children.length, 2);
+  const [first, second] = elements["quick-review-files"].children;
+  const [open, edit, reviewed] = first.children;
+  assert.equal(open.children[0].textContent, "M");
+  assert.equal(open.children[1].textContent, "app.ts");
+  assert.equal(open.children[2].textContent, "src");
+  assert.deepEqual(open.children[3].children.map(child => child.textContent), ["+2", "−1"]);
+  assert.equal(open.attributes["aria-label"], "src/app.ts: Open file diff (+2 / −1)");
+  assert.equal(edit.textContent, "↶");
+  assert.equal(edit.attributes["aria-label"], "Undo file changes: src/app.ts");
+  assert.equal(reviewed.attributes["aria-label"], "Mark file as reviewed: src/app.ts");
+  open.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "openReviewFile", sessionID: "s1", path: "src/app.ts" });
+  reviewed.click();
+  assert.deepEqual({ ...posted.at(-1) }, {
+    type: "reviewDecision", sessionID: "s1", path: "src/app.ts", target: "file", id: "src/app.ts", reviewed: true
+  });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  edit.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "undoReviewFile", sessionID: "s1", path: "src/app.ts" });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  const [unavailable] = second.children;
+  assert.equal(unavailable.attributes["aria-label"], "assets/logo.png: No text diff is available. (+0 / −0)");
+  assert.equal(unavailable.title, "assets/logo.png — No text diff is available.");
+  assert.equal(unavailable.disabled, false);
+  assert.equal(unavailable.listeners.click, undefined);
+  assert.equal(second.children.length, 2, "A binary file has no undo action and keeps its review toggle.");
+
+  elements["quick-review-keep"].click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "reviewAll", sessionID: "s1", reviewed: true });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  receive({ type: "conversationChanges", sessionID: "s1", files: files.map((file, index) => ({
+    ...file, reviewed: true, restoreAvailable: index === 0,
+    blocks: file.blocks.map(block => ({ ...block, reviewed: true }))
+  })) });
+  assert.equal(elements["quick-review-keep"].textContent, "All reviewed");
+  assert.equal(elements["quick-review-keep"].disabled, true);
+  const restore = elements["quick-review-files"].children[0].children[1];
+  assert.equal(restore.textContent, "↺");
+  assert.equal(restore.attributes["aria-label"], "Restore file changes: src/app.ts");
+  restore.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "restoreReviewFile", sessionID: "s1", path: "src/app.ts" });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  elements["quick-review-open"].click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "openReview", sessionID: "s1" });
+
+  elements["quick-review-toggle"].click();
+  assert.equal(elements["quick-review-toggle"].attributes["aria-expanded"], "false");
+  assert.equal(elements["quick-review-toggle"].title, "Expand changed files");
+  assert.equal(elements["quick-review-files"].hidden, true);
+  elements["quick-review-toggle"].click();
+  assert.equal(elements["quick-review-toggle"].attributes["aria-expanded"], "true");
+  assert.equal(elements["quick-review-files"].hidden, false);
+});
+
+test("messages preload the quick change list quietly and allow retrying an unavailable diff API", () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "One" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1", title: "One" });
+  posted.length = 0;
+  const messages = [{ id: "u1", role: "user", text: "Edit" }, { id: "a1", role: "assistant", parts: [] }];
+  receive({ type: "messages", sessionID: "s1", messages, changeIDs: ["a1"] });
+  assert.deepEqual({ ...posted.at(-1) }, { type: "loadReview", sessionID: "s1", background: true });
+  assert.equal(elements["quick-review"].hidden, true);
+  receive({ type: "reviewLoadFailed", sessionID: "s1",
+    message: "File diffs are not available from this OpenCode service." });
+  assert.equal(elements["quick-review"].hidden, true);
+  assert.equal(elements.error.textContent, "");
+  elements["review-menu"].open = true;
+  elements["review-menu"].listeners.toggle();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "loadReview", sessionID: "s1" });
+  receive({ type: "conversationChanges", sessionID: "s1", files: [{
+    path: "src/app.ts", status: "modified", additions: 1, deletions: 1,
+    textDiff: true, complete: true, reviewed: false, restoreAvailable: false, blocks: []
+  }] });
+  assert.equal(elements["quick-review"].hidden, false);
+  assert.equal(elements["quick-review-summary"].textContent, "1 file changed");
+  assert.deepEqual(elements["quick-review-totals"].children.map(child => child.textContent), ["+1", "−1"]);
 });
