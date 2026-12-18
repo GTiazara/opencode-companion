@@ -9,6 +9,8 @@ type LegacyServiceRegistration = {
   password?: string;
 };
 
+export const fullDiffContext = Number.MAX_SAFE_INTEGER;
+
 function isLegacyServiceRegistration(value: unknown): value is LegacyServiceRegistration {
   return typeof value === "object" && value !== null && !Array.isArray(value) &&
     "version" in value && typeof value.version === "string" &&
@@ -104,7 +106,9 @@ export class OpenCodeGateway {
     } while (cursor);
   }
 
-  sessionDiff(sessionID: string, from: string, to: string) { return this.sdk.session.diff({ sessionID, from, to }); }
+  sessionDiff(sessionID: string, from: string, to: string) {
+    return this.sdk.session.diff({ sessionID, from, to, context: fullDiffContext });
+  }
   getSession(sessionID: string) { return this.sdk.session.get({ sessionID }); }
   stageRevert(sessionID: string, messageID: string) { return this.sdk.session.revert.stage({ sessionID, messageID, files: true }); }
   restoreRevert(sessionID: string) { return this.sdk.session.revert.clear({ sessionID }); }

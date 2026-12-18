@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
+const { mkdtemp, mkdir, readFile, writeFile, rm } = require("node:fs/promises");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
@@ -29,6 +29,46 @@ const tool = {
   type: "tool", id: "read_fixture", name: "read",
   state: { status: "completed", input: { file: "fixture.txt" }, content: [{ type: "text", text: "Fixture contents" }] }
 };
+async function removeTestRoot(directory, attempt = 0) {
+  try {
+    await rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    if (!["EBUSY", "EPERM"].includes(error.code) || attempt >= 5) throw error;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await removeTestRoot(directory, attempt + 1);
+  }
+}
+async function waitForFileContent(filePath, expected) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      const content = await readFile(filePath, "utf8");
+      if (content === expected) return;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(await readFile(filePath, "utf8"), expected);
+}
+async function waitForFileAbsent(filePath) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      await readFile(filePath, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  await assert.rejects(readFile(filePath, "utf8"), { code: "ENOENT" });
+}
+const fixtureBeforeLines = Array.from({ length: 14 }, (_, index) => `const line${index + 1} = ${index + 1};`);
+const fixtureAfterLines = fixtureBeforeLines.map((line, index) => index === 0 ? "const line1 = 2;" : line);
+const fixtureReviewPatch = [
+  "--- a/src/fixture.ts", "+++ b/src/fixture.ts", "@@ -1,14 +1,14 @@",
+  `-${fixtureBeforeLines[0]}`, `+${fixtureAfterLines[0]}`,
+  ...fixtureBeforeLines.slice(1).map(line => ` ${line}`)
+].join("\n") + "\n";
 
 function openCodeFixture() {
   const requests = [];
@@ -75,6 +115,16 @@ function openCodeFixture() {
       case `GET ${sessionPath}/diff`:
         if (url.searchParams.get("from") !== "snapshot_before" || url.searchParams.get("to") !== "snapshot_after") {
           return response.writeHead(400).end("Expected response snapshot range");
+        }
+        if (url.searchParams.has("context")) {
+          return json({ data: [
+            { file: "src/fixture.ts", additions: 1, deletions: 1, status: "modified",
+              patch: fixtureReviewPatch },
+            { file: "src/block.ts", additions: 1, deletions: 1, status: "modified",
+              patch: "--- a/src/block.ts\n+++ b/src/block.ts\n@@ -1,3 +1,3 @@\n first\n-old\n+new\n last\n" },
+            { file: "src/nested/added.js", additions: 1, deletions: 0, status: "added",
+              patch: "--- /dev/null\n+++ b/src/nested/added.js\n@@ -0,0 +1 @@\n+export const added = true;\n" }
+          ] });
         }
         return json({ data: [{ file: "src/fixture.ts", additions: 1, deletions: 1, status: "modified",
           patch: "--- a/src/fixture.ts\n+++ b/src/fixture.ts\n@@ -1 +1 @@\n-const line1 = 1;\n+const line1 = 2;\n" }] });
@@ -189,7 +239,10 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await once(fixture.server, "listening");
     await Promise.all([mkdir(workspace), mkdir(join(state, "opencode"), { recursive: true }), mkdir(join(profile, "User"), { recursive: true })]);
     await mkdir(join(workspace, "src"), { recursive: true });
-    await writeFile(join(workspace, "src", "fixture.ts"), Array.from({ length: 14 }, (_, index) => `const line${index + 1} = ${index + 1};`).join("\n"));
+    await writeFile(join(workspace, "src", "fixture.ts"), `${fixtureAfterLines.join("\n")}\n`);
+    await writeFile(join(workspace, "src", "block.ts"), "first\nnew\nlast\n");
+    await mkdir(join(workspace, "src", "nested"));
+    await writeFile(join(workspace, "src", "nested", "added.js"), "export const added = true;\n");
     await Promise.all([
       writeFile(droppedFile, "dropped context"),
       writeFile(join(workspace, "explorer-context.txt"), "file from the Explorer"),
@@ -462,11 +515,81 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await assertClipboard(markdown.getByRole("button", { name: "Copy code" }), codeSample);
     await assertClipboard(transcript.locator(".message-assistant").getByRole("button", { name: "Copy message" }), formattedAnswer);
 
-    fixture.messages.at(-1).snapshot = { start: "snapshot_before", end: "snapshot_after", files: ["src/fixture.ts"] };
+    fixture.messages.at(-1).snapshot = {
+      start: "snapshot_before", end: "snapshot_after", files: ["src/fixture.ts", "src/block.ts", "src/nested/added.js"]
+    };
     await chat.getByRole("button", { name: "Refresh", exact: true }).click();
     await transcript.getByText("Changed files", { exact: true }).click();
     await transcript.getByRole("button", { name: "src/fixture.ts (+1 / −1)" }).click();
-    await window.locator(".tab[aria-label*='OpenCode diff excerpts']").waitFor();
+    await window.locator(".tab[aria-label*='OpenCode diff']").waitFor();
+    await chat.locator("#review-button").click();
+    await chat.locator("#review-menu[open]").waitFor();
+    await chat.locator("#review-files").getByText("src", { exact: true }).click();
+    await chat.getByRole("button", { name: "src/fixture.ts: Open file diff", exact: true }).waitFor();
+    await chat.locator("#review-files").getByText("nested", { exact: true }).click();
+    await chat.getByRole("button", { name: "src/nested/added.js: Open file diff", exact: true }).waitFor();
+    await chat.getByRole("button", { name: "Open all complete diffs", exact: true }).click();
+    const multiDiffTab = window.locator(".tab[aria-label*='OpenCode changes']");
+    await multiDiffTab.waitFor();
+    assert.match(await multiDiffTab.getAttribute("aria-label"), /3 files/);
+    await chat.locator("#review-button").click();
+    await chat.locator("#review-menu[open]").waitFor();
+    await chat.locator("#review-files details.review-folder").first().evaluate(folder => { folder.open = true; });
+    const reviewDialog = window.locator(".monaco-dialog-box");
+    const undoFixture = chat.locator('#review-files button[aria-label="Undo file changes: src/fixture.ts"]');
+    await undoFixture.scrollIntoViewIfNeeded();
+    await undoFixture.click();
+    await reviewDialog.getByRole("button", { name: "Undo changes", exact: true }).click();
+    await window.waitForTimeout(250);
+    await window.keyboard.press("Control+s");
+    await waitForFileContent(join(workspace, "src", "fixture.ts"), `${fixtureBeforeLines.join("\n")}\n`);
+    await window.keyboard.press("Control+z");
+    await window.keyboard.press("Control+s");
+    await waitForFileContent(join(workspace, "src", "fixture.ts"), `${fixtureAfterLines.join("\n")}\n`);
+    await chat.locator("#review-files details.review-folder").first().evaluate(folder => { folder.open = true; });
+    const undoBlock = chat.locator('#review-files button[aria-label="Undo block changes: src/block.ts (+1 / −1)"]');
+    await undoBlock.click();
+    await reviewDialog.getByRole("button", { name: "Undo changes", exact: true }).click();
+    await window.waitForTimeout(250);
+    await window.keyboard.press("Control+s");
+    await waitForFileContent(join(workspace, "src", "block.ts"), "first\nold\nlast\n");
+    await window.keyboard.press("Control+z");
+    await window.keyboard.press("Control+s");
+    await waitForFileContent(join(workspace, "src", "block.ts"), "first\nnew\nlast\n");
+    await chat.locator("#review-files details.review-folder").first().evaluate(folder => { folder.open = true; });
+    await chat.locator("#review-files details.review-folder").nth(1).evaluate(folder => { folder.open = true; });
+    const undoAddedBlock = chat.locator(
+      '#review-files button[aria-label="Undo block changes: src/nested/added.js (+1 / −0)"]'
+    );
+    await undoAddedBlock.click();
+    await reviewDialog.getByRole("button", { name: "Undo changes", exact: true }).click();
+    try {
+      await waitForFileAbsent(join(workspace, "src", "nested", "added.js"));
+    } catch (error) {
+      throw new Error(`${error.message}; review error: ${await chat.locator("#error").textContent()}`);
+    }
+    const restoreAddedFile = chat.locator(
+      '#review-files button[aria-label="Restore file changes: src/nested/added.js"]'
+    );
+    await restoreAddedFile.waitFor({ state: "attached" });
+    const srcReviewFolder = chat.locator("#review-files details.review-folder").first();
+    await srcReviewFolder.evaluate(folder => { folder.open = true; });
+    await srcReviewFolder.locator("details.review-folder").first().evaluate(folder => { folder.open = true; });
+    const addedFilePath = join(workspace, "src", "nested", "added.js");
+    await writeFile(addedFilePath, "user file\n");
+    await restoreAddedFile.click();
+    await reviewDialog.getByRole("button", { name: "Restore changes", exact: true }).click();
+    await chat.getByText("This file changed after the review undo; it was not restored.", { exact: true }).waitFor();
+    assert.equal(await readFile(addedFilePath, "utf8"), "user file\n");
+    await rm(addedFilePath);
+    await chat.locator("#review-files details.review-folder").first().evaluate(folder => { folder.open = true; });
+    await chat.locator("#review-files details.review-folder").first()
+      .locator("details.review-folder").first().evaluate(folder => { folder.open = true; });
+    await restoreAddedFile.click();
+    await reviewDialog.getByRole("button", { name: "Restore changes", exact: true }).click();
+    await waitForFileContent(addedFilePath, "export const added = true;\n");
+    await explorerIcon.click();
+    await chatIcon.click();
     const undo = chat.getByRole("button", { name: "Undo last turn's changes", exact: true });
     const restore = chat.getByRole("button", { name: "Restore last turn's changes", exact: true });
     const turnDialog = window.locator(".monaco-dialog-box");
@@ -574,7 +697,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     } finally {
       fixture.server.close();
       fixture.server.closeAllConnections();
-      await rm(root, { recursive: true, force: true });
+      await removeTestRoot(root);
     }
   }
 });

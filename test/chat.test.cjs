@@ -25,7 +25,10 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name] ?? null; }
   click() { if (!this.disabled) this.listeners.click?.(); }
-  addEventListener(type, fn) { this.listeners[type] = fn; }
+  addEventListener(type, fn) {
+    const previous = this.listeners[type];
+    this.listeners[type] = previous ? (...args) => { previous(...args); fn(...args); } : fn;
+  }
   append(...nodes) {
     for (const node of nodes) {
       if (node.parentNode) node.parentNode.removeChild(node);
@@ -66,7 +69,8 @@ function setup(locale = "en") {
     "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
     "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop", "steer", "inbox",
     "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
-    "welcome", "jump", "retry", "turn-change", "copy-status", "attachments", "attachment-status",
+    "welcome", "jump", "retry", "turn-change", "review-menu", "review-button", "review-files", "open-review-all",
+    "copy-status", "attachments", "attachment-status",
     "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions",
     "fork", "compact", "export", "archive", "history-search", "usage"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
@@ -101,6 +105,17 @@ function setup(locale = "en") {
     droppedFileReadFailed: "Could not read the dropped file.",
     send: "Send", queue: "Queue", steer: "Steer", cancelQueued: "Cancel queued message", noCommands: "No matching commands.",
     invalidUpdate: "Invalid chat update.",
+    reviewChanges: "Review conversation changes", openAllChanges: "Open all complete diffs",
+    loadingChanges: "Loading changes...", noConversationChanges: "No changes in this conversation.",
+    added: "Added", modified: "Modified", deleted: "Deleted", openFileDiff: "Open file diff",
+    incompleteDiff: "The full diff is unavailable.",
+    markReviewed: "Mark as reviewed", markUnreviewed: "Mark as not reviewed",
+    markFileReviewed: "Mark file as reviewed: {0}", markFileUnreviewed: "Mark file as not reviewed: {0}",
+    markBlockReviewed: "Mark block as reviewed: {0} (+{1} / −{2})",
+    markBlockUnreviewed: "Mark block as not reviewed: {0} (+{1} / −{2})",
+    undoFileChanges: "Undo file changes", undoFileChangesFor: "Undo file changes: {0}",
+    restoreFileChanges: "Restore file changes", restoreFileChangesFor: "Restore file changes: {0}",
+    undoBlockChanges: "Undo block changes", undoBlockChangesFor: "Undo block changes: {0} (+{1} / −{2})",
     usageTokens: "{0} tokens", usageContext: "Context: {0}", usageContextLimit: "Context: {0} / {1} ({2})",
     compacting: "Compacting...", editMessage: "Edit", noHistoryMatches: "No matching conversations."
   }).map(([key, value]) => [key, translate(value)]));
@@ -625,4 +640,78 @@ test("history search ignores stale results, and productivity actions follow the 
   assert.equal(elements.input.value, "Hello again");
   receive({ type: "sessionActionFinished" });
   assert.equal(edit.disabled, false);
+});
+
+test("conversation review loads a folder tree and opens the selected complete diff", () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "One" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1", title: "One" });
+  elements["review-menu"].open = true;
+  elements["review-menu"].listeners.toggle();
+  assert.deepEqual({ ...posted.find(message => message.type === "loadReview") },
+    { type: "loadReview", sessionID: "s1" });
+
+  receive({ type: "conversationChanges", sessionID: "s1", files: [{
+    path: "src/app.ts", status: "modified", additions: 2, deletions: 1,
+    textDiff: true, complete: true, reviewed: false, restoreAvailable: true,
+    blocks: [{ id: "block-1", additions: 2, deletions: 1, reviewed: false }]
+  }] });
+  const folder = elements["review-files"].children[0];
+  assert.equal(folder.children[0].textContent, "src");
+  const open = folder.children[1].children[0].children[0];
+  assert.equal(open.textContent, "app.ts (+2 / −1)");
+  assert.equal(folder.children[1].children[0].children[1].textContent, "Modified · Open file diff");
+  assert.equal(elements["open-review-all"].disabled, false);
+  const fileDecision = folder.children[1].children[0].children[2];
+  assert.equal(fileDecision.textContent, "Mark as reviewed");
+  fileDecision.click();
+  assert.deepEqual({ ...posted.at(-1) }, {
+    type: "reviewDecision", sessionID: "s1", path: "src/app.ts", target: "file", id: "src/app.ts", reviewed: true
+  });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  const restoreFile = folder.children[1].children[0].children[4];
+  assert.equal(restoreFile.textContent, "Restore file changes");
+  restoreFile.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "restoreReviewFile", sessionID: "s1", path: "src/app.ts" });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  folder.children[1].children[0].children[5].children[1].click();
+  assert.deepEqual({ ...posted.at(-1) }, {
+    type: "reviewDecision", sessionID: "s1", path: "src/app.ts", target: "block", id: "block-1", reviewed: true
+  });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  const undoFile = folder.children[1].children[0].children[3];
+  assert.equal(undoFile.textContent, "Undo file changes");
+  undoFile.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "undoReviewFile", sessionID: "s1", path: "src/app.ts" });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  folder.children[1].children[0].children[5].children[2].click();
+  assert.deepEqual({ ...posted.at(-1) }, {
+    type: "undoReviewBlock", sessionID: "s1", path: "src/app.ts", blockID: "block-1"
+  });
+  receive({ type: "reviewActionFinished", sessionID: "s1" });
+  open.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "openReviewFile", sessionID: "s1", path: "src/app.ts" });
+});
+
+test("conversation review labels file status and actions in French", () => {
+  const { elements, receive } = setup("fr");
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "Un" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1", title: "Un" });
+  elements["review-menu"].open = true;
+  elements["review-menu"].listeners.toggle();
+  receive({ type: "conversationChanges", sessionID: "s1", files: [{
+    path: "src/ajoute.ts", status: "added", additions: 3, deletions: 0,
+    textDiff: true, complete: true, reviewed: false, restoreAvailable: true,
+    blocks: [{ id: "block-fr", additions: 3, deletions: 0, reviewed: false }]
+  }] });
+  const row = elements["review-files"].children[0].children[1].children[0];
+  assert.equal(row.children[0].attributes["aria-label"], "src/ajoute.ts: Ouvrir le diff du fichier");
+  assert.equal(row.children[1].textContent, "Ajouté · Ouvrir le diff du fichier");
+  assert.equal(row.children[2].attributes["aria-label"], "Marquer le fichier comme relu : src/ajoute.ts");
+  assert.equal(row.children[3].attributes["aria-label"], "Annuler les changements du fichier : src/ajoute.ts");
+  assert.equal(row.children[4].attributes["aria-label"], "Restaurer les changements du fichier : src/ajoute.ts");
+  assert.equal(row.children[5].children[1].attributes["aria-label"],
+    "Marquer le bloc comme relu : src/ajoute.ts (+3 / −0)");
+  assert.equal(row.children[5].children[2].attributes["aria-label"],
+    "Annuler les changements du bloc : src/ajoute.ts (+3 / −0)");
 });

@@ -46,6 +46,27 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     refreshShort: vscode.l10n.t("Refresh"),
     responseChanges: vscode.l10n.t("Changed files"),
     noResponseChanges: vscode.l10n.t("No changed files for this response."),
+    reviewChanges: vscode.l10n.t("Review conversation changes"),
+    openAllChanges: vscode.l10n.t("Open all complete diffs"),
+    loadingChanges: vscode.l10n.t("Loading changes..."),
+    noConversationChanges: vscode.l10n.t("No changes in this conversation."),
+    added: vscode.l10n.t("Added"),
+    modified: vscode.l10n.t("Modified"),
+    deleted: vscode.l10n.t("Deleted"),
+    openFileDiff: vscode.l10n.t("Open file diff"),
+    incompleteDiff: vscode.l10n.t("The full diff is unavailable."),
+    markReviewed: vscode.l10n.t("Mark as reviewed"),
+    markUnreviewed: vscode.l10n.t("Mark as not reviewed"),
+    markFileReviewed: vscode.l10n.t("Mark file as reviewed: {0}", "{0}"),
+    markFileUnreviewed: vscode.l10n.t("Mark file as not reviewed: {0}", "{0}"),
+    markBlockReviewed: vscode.l10n.t("Mark block as reviewed: {0} (+{1} / −{2})", "{0}", "{1}", "{2}"),
+    markBlockUnreviewed: vscode.l10n.t("Mark block as not reviewed: {0} (+{1} / −{2})", "{0}", "{1}", "{2}"),
+    undoFileChanges: vscode.l10n.t("Undo file changes"),
+    undoFileChangesFor: vscode.l10n.t("Undo file changes: {0}", "{0}"),
+    restoreFileChanges: vscode.l10n.t("Restore file changes"),
+    restoreFileChangesFor: vscode.l10n.t("Restore file changes: {0}", "{0}"),
+    undoBlockChanges: vscode.l10n.t("Undo block changes"),
+    undoBlockChangesFor: vscode.l10n.t("Undo block changes: {0} (+{1} / −{2})", "{0}", "{1}", "{2}"),
     undoChanges: vscode.l10n.t("Undo last turn's changes"),
     restoreChanges: vscode.l10n.t("Restore last turn's changes"),
     deleteConversation: vscode.l10n.t("Delete selected conversation"),
@@ -152,6 +173,11 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></template>
     <button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
     <button id="refresh" type="button" class="icon-button" title="${escapeHtml(text.refresh)}" aria-label="${escapeHtml(text.refreshShort)}">&#x21bb;</button>
+    <details id="review-menu" class="popover" name="chat-menu">
+    <summary id="review-button" class="icon-button" title="${escapeHtml(text.reviewChanges)}" aria-label="${escapeHtml(text.reviewChanges)}">&#x25A4;</summary>
+    <div class="popover-menu review-list" role="group" aria-label="${escapeHtml(text.reviewChanges)}">
+    <button id="open-review-all" class="menu-item" type="button" disabled>${escapeHtml(text.openAllChanges)}</button>
+    <div id="review-files"></div></div></details>
     <details id="more-menu" class="popover" name="chat-menu"><summary id="more-button" class="icon-button" title="${escapeHtml(text.more)}" aria-label="${escapeHtml(text.more)}">&#x22ef;</summary>
     <div class="popover-menu">
     <button id="rename" class="menu-item" disabled>${escapeHtml(text.rename)}</button>

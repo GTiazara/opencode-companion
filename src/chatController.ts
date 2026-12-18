@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
-import { basename } from "node:path";
-import type { SessionMessageInfo, PermissionRequest, ModelRef, SessionPromptInput, SessionInfo } from "@opencode/client";
+import { lstat, realpath, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import type { FileDiffInfo, SessionMessageInfo, PermissionRequest, ModelRef, SessionPromptInput, SessionInfo } from "@opencode/client";
 import { activityUpdate, toChatMessages } from "./chatActivity.js";
 import { conversationMarkdown } from "./conversationExport.js";
 import { contextTokens, usageTotals, type UsageTotals } from "./conversationUsage.js";
@@ -9,7 +10,10 @@ import { contextTokens, usageTotals, type UsageTotals } from "./conversationUsag
 import { OpenCodeGateway, subscribeWithReconnect } from "./openCodeGateway.js";
 import { activeEditorAttachment, resolveExplorerFiles, resolveWorkspaceFile, searchWorkspaceFiles } from "./workspaceContext.js";
 import { captureNextTerminalOutput } from "./terminalOutput.js";
-import { ChangeDiff, responseSnapshots } from "./codeChanges.js";
+import {
+  ChangeDiff, conversationSnapshotRange, diffBlocks, diffCompleteness, parseDiffHunks, patchSides,
+  prepareHunkRevert, responseSnapshots
+} from "./codeChanges.js";
 import { isIncoming, type Incoming, type Outgoing, type Execution } from "../media/chatProtocol.js";
 const isRunning = (execution?: Execution) => execution?.state === "running" || execution?.state === "retrying";
 const maxAttachments = 8;
@@ -18,11 +22,26 @@ const maxDroppedFileBytes = 1_000_000;
 type PromptFile = NonNullable<SessionPromptInput["files"]>[number];
 type ContextAttachment = { id: string; label: string; kind: "file" | "terminal"; file: PromptFile; mentionText?: string };
 type UserMessage = Extract<SessionMessageInfo, { type: "user" }>;
+type ReviewDecisions = { files: string[]; blocks: Record<string, string[]> };
+type ReviewRestore = { operation: "create"; content: string } | { operation: "delete"; content: string };
 type SessionAction = { type: "archive" | "fork" | "compact" | "exportMarkdown"; sessionID: string } |
   Extract<Incoming, { type: "editMessage" }>;
 
 function modelKey(model: ModelRef): string {
   return JSON.stringify([model.providerID, model.id]);
+}
+
+function reviewStateKey(directory: string, sessionID: string): string {
+  const workspace = resolve(directory);
+  return `change-review:${encodeURIComponent(process.platform === "win32" ? workspace.toLowerCase() : workspace)}:${encodeURIComponent(sessionID)}`;
+}
+
+function isMissingPath(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+function withLineEnding(text: string, eol: string): string {
+  return text.replace(/\r\n|\r|\n/g, eol);
 }
 
 function inlineFile(name: string, mimeType: string, data: Buffer, description?: string): PromptFile {
@@ -65,6 +84,11 @@ export class Chat {
   private selectedAgent?: string;
   private agentsSupported = true;
   private refreshVersion = 0;
+  private reviewVersion = 0;
+  private reviewRange?: { from: string; to: string };
+  private reviewFiles = new Map<string, FileDiffInfo>();
+  private reviewFilesRange?: { sessionID: string; from: string; to: string };
+  private readonly reviewRestores = new Map<string, Map<string, ReviewRestore>>();
   private permissionVersion = 0;
   private inboxVersion = 0;
   private inboxItems = new Set<string>();
@@ -91,7 +115,7 @@ export class Chat {
 
   constructor(
     private readonly webview: vscode.Webview, private readonly directory: string, private readonly diff: ChangeDiff,
-    private readonly panel?: { readonly visible: boolean }
+    private readonly panel: { readonly visible: boolean } | undefined, private readonly reviewStorage: vscode.Memento
   ) {
     this.messageListener = webview.onDidReceiveMessage((message: unknown) => {
       if (!isIncoming(message)) {
@@ -208,6 +232,7 @@ export class Chat {
   private forgetSession(sessionID: string): void {
     this.sessionsEpoch++;
     this.sessions.delete(sessionID);
+    this.reviewRestores.delete(sessionID);
     this.sessionTitles.delete(sessionID);
     this.stagedTurns.delete(sessionID);
     this.sessionModels.delete(sessionID);
@@ -339,6 +364,10 @@ export class Chat {
         }
       }
       this.snapshots = responseSnapshots(messages);
+      this.reviewRange = conversationSnapshotRange(messages);
+      this.reviewVersion++;
+      this.reviewFiles.clear();
+      this.reviewFilesRange = undefined;
       let lastUser = messages.length - 1;
       while (lastUser >= 0 && messages[lastUser]?.type !== "user") lastUser--;
       const lastPrompt = messages[lastUser];
@@ -374,6 +403,7 @@ export class Chat {
           (action === "undo" && this.undoablePrompt !== messageID)) {
         throw new Error(vscode.l10n.t("Select the latest completed turn in a trusted folder before changing its files."));
       }
+
       if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === "file")) {
         throw new Error(vscode.l10n.t("Save your open files before undoing or restoring changes."));
       }
@@ -409,6 +439,329 @@ export class Chat {
     } finally {
       this.changingTurn = false;
     }
+  }
+
+  private async ensureReviewFiles(sessionID: string): Promise<Map<string, FileDiffInfo>> {
+    if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
+      throw new Error(vscode.l10n.t("Select a valid conversation first."));
+    }
+    const range = this.reviewRange;
+    if (!range) {
+      this.reviewFiles.clear();
+      this.reviewFilesRange = undefined;
+      return this.reviewFiles;
+    }
+    if (this.reviewFilesRange?.sessionID === sessionID && this.reviewFilesRange.from === range.from &&
+        this.reviewFilesRange.to === range.to) return this.reviewFiles;
+    const version = ++this.reviewVersion;
+    const files = await this.getClient().sessionDiff(sessionID, range.from, range.to);
+    if (this.disposed || sessionID !== this.sessionID || version !== this.reviewVersion ||
+        range.from !== this.reviewRange?.from || range.to !== this.reviewRange?.to) {
+      throw new Error(vscode.l10n.t("The conversation changed while loading its review."));
+    }
+    this.reviewFiles = new Map(files.map(file => [file.file, file]));
+    this.reviewFilesRange = { sessionID, ...range };
+    return this.reviewFiles;
+  }
+
+  private async loadReviewChanges(sessionID: string): Promise<void> {
+    const files = await this.ensureReviewFiles(sessionID);
+    const decisions = this.reviewStorage.get<ReviewDecisions>(reviewStateKey(this.directory, sessionID), { files: [], blocks: {} });
+    this.post({
+      type: "conversationChanges", sessionID,
+      files: [...files.values()].map(file => {
+        const completeness = diffCompleteness(file);
+        const blocks = completeness === "complete" ? diffBlocks(file.file, file.patch) : [];
+        return {
+          path: file.file, status: file.status, additions: file.additions, deletions: file.deletions,
+          textDiff: completeness !== "non-text", complete: completeness === "complete",
+          reviewed: decisions.files.includes(file.file),
+          restoreAvailable: this.reviewRestores.get(sessionID)?.has(file.file) ?? false,
+          blocks: blocks.map(block => ({
+            ...block, reviewed: decisions.blocks[file.file]?.includes(block.id) ?? false
+          }))
+        };
+      }).sort((left, right) => left.path.localeCompare(right.path))
+    });
+  }
+
+  private setReviewRestore(sessionID: string, path: string, restore: ReviewRestore): void {
+    let restores = this.reviewRestores.get(sessionID);
+    if (!restores) {
+      restores = new Map();
+      this.reviewRestores.set(sessionID, restores);
+    }
+    restores.set(path, restore);
+  }
+
+  private async setReviewDecision(
+    sessionID: string, filePath: string, target: "file" | "block", id: string, reviewed: boolean
+  ): Promise<void> {
+    const files = await this.ensureReviewFiles(sessionID);
+    const file = files.get(filePath);
+    if (!file) throw new Error(vscode.l10n.t("This file is not part of the conversation review."));
+    const decisions = this.reviewStorage.get<ReviewDecisions>(reviewStateKey(this.directory, sessionID), { files: [], blocks: {} });
+    const next: ReviewDecisions = {
+      files: [...decisions.files],
+      blocks: Object.fromEntries(Object.entries(decisions.blocks).map(([path, blockIDs]) => [path, [...blockIDs]]))
+    };
+    if (target === "file") {
+      if (id !== filePath) throw new Error(vscode.l10n.t("This review item is no longer available."));
+      const fileIDs = new Set(next.files);
+      if (reviewed) fileIDs.add(id);
+      else fileIDs.delete(id);
+      next.files = [...fileIDs];
+    } else {
+      const block = diffBlocks(file.file, file.patch).find(block => block.id === id);
+      if (!block || diffCompleteness(file) !== "complete") {
+        throw new Error(vscode.l10n.t("This review item is no longer available."));
+      }
+      const blockIDs = new Set(next.blocks[filePath] ?? []);
+      if (reviewed) blockIDs.add(id);
+      else blockIDs.delete(id);
+      if (blockIDs.size) next.blocks[filePath] = [...blockIDs];
+      else delete next.blocks[filePath];
+    }
+    await this.reviewStorage.update(reviewStateKey(this.directory, sessionID), next);
+    await this.loadReviewChanges(sessionID);
+  }
+
+  private async openReview(sessionID: string, path?: string): Promise<void> {
+    const files = await this.ensureReviewFiles(sessionID);
+    if (path !== undefined) {
+      const file = files.get(path);
+      if (!file) throw new Error(vscode.l10n.t("This file is not part of the conversation review."));
+      const completeness = diffCompleteness(file);
+      if (completeness === "truncated") throw new Error(vscode.l10n.t("OpenCode returned only part of this file's diff."));
+      if (completeness === "non-text") throw new Error(vscode.l10n.t("This file does not have a text diff that can be opened."));
+      await this.diff.open(file.file, file.patch);
+      return;
+    }
+    await this.diff.openAll([...files.values()]);
+  }
+
+  private async reviewFileUri(path: string): Promise<vscode.Uri> {
+    const file = resolveWorkspaceFile(this.directory, path);
+    if (!file) throw new Error(vscode.l10n.t("This file is outside the selected workspace."));
+    const root = await realpath(this.directory);
+    let target: string;
+    try {
+      target = await realpath(file.uri.fsPath);
+    } catch (error) {
+      if (!isMissingPath(error)) throw error;
+      const link = await lstat(file.uri.fsPath).catch(linkError => {
+        if (isMissingPath(linkError)) return undefined;
+        throw linkError;
+      });
+      if (link) throw new Error(vscode.l10n.t("This file cannot be safely resolved within the selected workspace."));
+      target = resolve(await realpath(dirname(file.uri.fsPath)), basename(file.uri.fsPath));
+    }
+    const fromRoot = relative(root, target);
+    if (!fromRoot || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+      throw new Error(vscode.l10n.t("This file is outside the selected workspace."));
+    }
+    return vscode.Uri.file(target);
+  }
+
+  private async reviewFileExists(uri: vscode.Uri): Promise<boolean> {
+    try {
+      await lstat(uri.fsPath);
+      return true;
+    } catch (error) {
+      if (isMissingPath(error)) return false;
+      throw error;
+    }
+  }
+
+  private async createReviewFile(uri: vscode.Uri, content: string, collisionMessage: string): Promise<void> {
+    try {
+      await writeFile(uri.fsPath, content, { flag: "wx" });
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+        throw new Error(vscode.l10n.t(collisionMessage));
+      }
+      throw error;
+    }
+  }
+
+  private async confirmReviewUndo(target: "file" | "block"): Promise<boolean> {
+    const undoLabel = vscode.l10n.t("Undo changes");
+    const prompt = target === "file"
+      ? vscode.l10n.t("Undo this file's changes?")
+      : vscode.l10n.t("Undo this block's changes?");
+    return await vscode.window.showWarningMessage(prompt, { modal: true }, undoLabel) === undoLabel && !this.disposed;
+  }
+
+  private async undoReviewFile(sessionID: string, path: string): Promise<void> {
+    if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before undoing review changes."));
+    if (!await this.confirmReviewUndo("file")) return;
+    const files = await this.ensureReviewFiles(sessionID);
+    const file = files.get(path);
+    if (!file) throw new Error(vscode.l10n.t("This file is not part of the conversation review."));
+    if (diffCompleteness(file) !== "complete") {
+      throw new Error(vscode.l10n.t("The full diff is unavailable, so this change cannot be undone safely."));
+    }
+    const uri = await this.reviewFileUri(path);
+    const [before, after] = patchSides(file.patch);
+    if (file.status === "deleted") {
+      const hunks = parseDiffHunks(file.file, file.patch);
+      if (hunks.length !== 1 || hunks[0]?.oldStart !== 1 || hunks[0]?.newCount !== 0 || hunks[0]?.after.length) {
+        throw new Error(vscode.l10n.t("The full diff is unavailable, so this change cannot be undone safely."));
+      }
+      if (await this.reviewFileExists(uri)) {
+        throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+      }
+      await this.createReviewFile(uri, before, "This file changed after the agent's response; no changes were undone.");
+      this.setReviewRestore(sessionID, path, { operation: "delete", content: before });
+    } else if (file.status === "added") {
+      if (!await this.reviewFileExists(uri)) {
+        throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+      }
+      const document = await vscode.workspace.openTextDocument(uri);
+      const expected = withLineEnding(after, document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n");
+      if (document.getText() !== expected) {
+        throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+      }
+      const edit = new vscode.WorkspaceEdit();
+      edit.deleteFile(uri, { ignoreIfNotExists: false }, {
+        label: vscode.l10n.t("Undo changes"), needsConfirmation: false
+      });
+      if (!await vscode.workspace.applyEdit(edit)) {
+        throw new Error(vscode.l10n.t("VS Code could not remove this file."));
+      }
+      this.setReviewRestore(sessionID, path, { operation: "create", content: expected });
+    } else {
+      if (!await this.reviewFileExists(uri)) {
+        throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+      }
+      const document = await vscode.workspace.openTextDocument(uri);
+      const eol = document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
+      const expected = withLineEnding(after, eol);
+      const replacement = withLineEnding(before, eol);
+      const editor = await vscode.window.showTextDocument(document);
+      let changed = false;
+      let stale = false;
+      const applied = await editor.edit(builder => {
+        const current = document.getText();
+        if (current !== expected) {
+          stale = true;
+          return;
+        }
+        builder.replace(new vscode.Range(document.positionAt(0), document.positionAt(current.length)), replacement);
+        changed = true;
+      });
+      if (!applied || !changed) {
+        if (stale) throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+        throw new Error(vscode.l10n.t("VS Code could not undo this file's changes."));
+      }
+    }
+    await this.loadReviewChanges(sessionID);
+  }
+
+  private async undoReviewBlock(sessionID: string, path: string, blockID: string): Promise<void> {
+    if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before undoing review changes."));
+    if (!await this.confirmReviewUndo("block")) return;
+    const files = await this.ensureReviewFiles(sessionID);
+    const file = files.get(path);
+    if (!file) throw new Error(vscode.l10n.t("This file is not part of the conversation review."));
+    if (diffCompleteness(file) !== "complete") {
+      throw new Error(vscode.l10n.t("The full diff is unavailable, so this change cannot be undone safely."));
+    }
+    const hunk = parseDiffHunks(file.file, file.patch).find(block => block.id === blockID);
+    if (!hunk) throw new Error(vscode.l10n.t("This review item is no longer available."));
+    const uri = await this.reviewFileUri(path);
+    const [before, after] = patchSides(file.patch);
+    if (file.status === "deleted") {
+      if (await this.reviewFileExists(uri)) {
+        throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+      }
+      if (parseDiffHunks(file.file, file.patch).length !== 1 || hunk.oldStart !== 1 ||
+          hunk.newCount !== 0 || hunk.after.length || hunk.before.length === 0) {
+        throw new Error(vscode.l10n.t("The full diff is unavailable, so this change cannot be undone safely."));
+      }
+      await this.createReviewFile(uri, before, "This file changed after the agent's response; no changes were undone.");
+      this.setReviewRestore(sessionID, path, { operation: "delete", content: before });
+    } else if (file.status === "added") {
+      if (!await this.reviewFileExists(uri)) {
+        throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+      }
+      const document = await vscode.workspace.openTextDocument(uri);
+      const expected = withLineEnding(after, document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n");
+      if (document.getText() !== expected) {
+        throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+      }
+      const edit = new vscode.WorkspaceEdit();
+      edit.deleteFile(uri, { ignoreIfNotExists: false }, {
+        label: vscode.l10n.t("Undo changes"), needsConfirmation: false
+      });
+      if (!await vscode.workspace.applyEdit(edit)) {
+        throw new Error(vscode.l10n.t("VS Code could not remove this file."));
+      }
+      this.setReviewRestore(sessionID, path, { operation: "create", content: expected });
+    } else {
+      if (!await this.reviewFileExists(uri)) {
+        throw new Error(vscode.l10n.t("This file changed after the agent's response; no changes were undone."));
+      }
+      const document = await vscode.workspace.openTextDocument(uri);
+      const eol = document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
+      const editor = await vscode.window.showTextDocument(document);
+      let changed = false;
+      let stale = false;
+      const applied = await editor.edit(builder => {
+        const plan = prepareHunkRevert(document.getText(), hunk, eol);
+        if (!plan) {
+          stale = true;
+          return;
+        }
+        builder.replace(new vscode.Range(document.positionAt(plan.start), document.positionAt(plan.end)), plan.text);
+        changed = true;
+      });
+      if (!applied || !changed) {
+        if (stale) throw new Error(vscode.l10n.t("This block changed after the agent's response; no changes were undone."));
+        throw new Error(vscode.l10n.t("VS Code could not undo this block's changes."));
+      }
+    }
+    await this.loadReviewChanges(sessionID);
+  }
+
+  private async restoreReviewFile(sessionID: string, path: string): Promise<void> {
+    if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before restoring review changes."));
+    if (sessionID !== this.sessionID || !this.sessions.has(sessionID)) {
+      throw new Error(vscode.l10n.t("Select a valid conversation first."));
+    }
+    const restores = this.reviewRestores.get(sessionID);
+    const restore = restores?.get(path);
+    if (!restore) throw new Error(vscode.l10n.t("This file has no review change to restore."));
+    const label = vscode.l10n.t("Restore changes");
+    const choice = await vscode.window.showWarningMessage(
+      vscode.l10n.t("Restore this file's changes?"), { modal: true }, label
+    );
+    if (choice !== label || this.disposed || sessionID !== this.sessionID) return;
+    const uri = await this.reviewFileUri(path);
+    const metadata = { label, needsConfirmation: false };
+    const edit = new vscode.WorkspaceEdit();
+    if (restore.operation === "create") {
+      if (await this.reviewFileExists(uri)) {
+        throw new Error(vscode.l10n.t("This file changed after the review undo; it was not restored."));
+      }
+      await this.createReviewFile(uri, restore.content, "This file changed after the review undo; it was not restored.");
+    } else {
+      if (!await this.reviewFileExists(uri)) {
+        throw new Error(vscode.l10n.t("This file changed after the review undo; it was not restored."));
+      }
+      const document = await vscode.workspace.openTextDocument(uri);
+      const eol = document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
+      if (document.getText() !== withLineEnding(restore.content, eol)) {
+        throw new Error(vscode.l10n.t("This file changed after the review undo; it was not restored."));
+      }
+      edit.deleteFile(uri, { ignoreIfNotExists: false }, metadata);
+      if (!await vscode.workspace.applyEdit(edit)) {
+        throw new Error(vscode.l10n.t("VS Code could not restore this file."));
+      }
+    }
+    restores?.delete(path);
+    if (!restores?.size) this.reviewRestores.delete(sessionID);
+    await this.loadReviewChanges(sessionID);
   }
 
   private postExecution(sessionID: string): void {
@@ -796,6 +1149,36 @@ export class Chat {
         this.post({ type: "attachmentFailed" });
         throw error;
       }
+    } else if (message.type === "loadReview") {
+      await this.loadReviewChanges(message.sessionID);
+    } else if (message.type === "reviewDecision") {
+      try {
+        await this.setReviewDecision(message.sessionID, message.path, message.target, message.id, message.reviewed);
+      } finally {
+        this.post({ type: "reviewActionFinished", sessionID: message.sessionID });
+      }
+    } else if (message.type === "undoReviewFile") {
+      try {
+        await this.undoReviewFile(message.sessionID, message.path);
+      } finally {
+        this.post({ type: "reviewActionFinished", sessionID: message.sessionID });
+      }
+    } else if (message.type === "undoReviewBlock") {
+      try {
+        await this.undoReviewBlock(message.sessionID, message.path, message.blockID);
+      } finally {
+        this.post({ type: "reviewActionFinished", sessionID: message.sessionID });
+      }
+    } else if (message.type === "restoreReviewFile") {
+      try {
+        await this.restoreReviewFile(message.sessionID, message.path);
+      } finally {
+        this.post({ type: "reviewActionFinished", sessionID: message.sessionID });
+      }
+    } else if (message.type === "openReview") {
+      await this.openReview(message.sessionID);
+    } else if (message.type === "openReviewFile") {
+      await this.openReview(message.sessionID, message.path);
     } else if (message.type === "responseChanges" || message.type === "openChange") {
       const range = message.sessionID === this.sessionID ? this.snapshots.get(message.messageID) : undefined;
       if (!range) throw new Error(vscode.l10n.t("Changes for this response are no longer available."));
@@ -809,6 +1192,9 @@ export class Chat {
       } else {
         const file = changes.find(file => file.file === message.path);
         if (!file) throw new Error(vscode.l10n.t("This file is not part of the response's changes."));
+        const completeness = diffCompleteness(file);
+        if (completeness === "truncated") throw new Error(vscode.l10n.t("OpenCode returned only part of this file's diff."));
+        if (completeness === "non-text") throw new Error(vscode.l10n.t("This file does not have a text diff that can be opened."));
         await this.diff.open(file.file, file.patch);
       }
     } else if (message.type === "changeTurn") {
@@ -838,6 +1224,7 @@ export class Chat {
           throw new Error(vscode.l10n.t("The conversation is no longer in the history; deletion was cancelled."));
         }
         await this.getClient().removeSession(sessionID);
+        await this.reviewStorage.update(reviewStateKey(this.directory, sessionID), undefined);
         this.forgetSession(sessionID);
         await this.listSessions();
       } finally {

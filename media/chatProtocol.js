@@ -29,6 +29,10 @@
     agent: { ...session, agentName: string },
     send: { ...text, attachmentIDs: array(string), sessionID: optional(string), delivery: optional(oneOf("queue", "steer")) },
     searchCommands: { query: string }, cancelInbox: { ...session, inboxID: string },
+    loadReview: session, reviewDecision: { ...session, path: string, target: oneOf("file", "block"),
+      id: string, reviewed: boolean }, undoReviewFile: { ...session, path: string },
+    undoReviewBlock: { ...session, path: string, blockID: string }, restoreReviewFile: { ...session, path: string },
+    openReview: session, openReviewFile: { ...session, path: string },
     copy: text, openLink: { url: string }, openFile: { path: string, line: Number.isInteger },
     attachActive: session, searchFiles: { query: string },
     responseChanges: { ...session, messageID: string },
@@ -68,6 +72,13 @@
     responseChanges: { ...session, messageID: string, files: array(shape({
       path: string, additions: count, deletions: count, textDiff: boolean
     })) },
+    conversationChanges: { ...session, files: array(shape({
+      path: string, status: oneOf("added", "modified", "deleted"), additions: count, deletions: count,
+      textDiff: boolean, complete: boolean, reviewed: boolean, restoreAvailable: boolean, blocks: array(shape({
+        id: string, additions: count, deletions: count, reviewed: boolean
+      }))
+    })) },
+    reviewActionFinished: session,
     turnChangeFinished: session,
     activity: { ...session, id: string, part, append: optional(boolean) },
     execution: { ...session, stopping: boolean, canStop: boolean, execution: optional(shape({
