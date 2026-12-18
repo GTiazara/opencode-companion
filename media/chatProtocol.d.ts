@@ -17,7 +17,7 @@ export type ReviewFile = ChangedFile & {
   complete: boolean;
   reviewed: boolean;
   restoreAvailable: boolean;
-  blocks: { id: string; additions: number; deletions: number; reviewed: boolean }[];
+  blocks: { id: string; line: number; additions: number; deletions: number; reviewed: boolean }[];
 };
 
 export type Incoming =

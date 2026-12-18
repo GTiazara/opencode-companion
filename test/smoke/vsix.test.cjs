@@ -5,10 +5,11 @@ const { once } = require("node:events");
 const { createServer } = require("node:http");
 const { mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
-const { join } = require("node:path");
+const { join, resolve } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
 const { _electron } = require("playwright-core");
+const manifest = require("../../package.json");
 
 const run = promisify(execFile);
 const instructionToken = "AGENT_INSTRUCTION_TOKEN_7f3b";
@@ -23,10 +24,14 @@ const skills = [
   { id: skillID, description: skillDescription },
   { id: secondSkillID, description: secondSkillDescription }
 ];
+const largeBefore = Array.from({ length: 4000 }, (_, index) => `row ${index + 1}\n`).join("");
+const largeWithLocalEdit = largeBefore.replace("row 16\n", "local edit\n");
+const largeAfter = largeWithLocalEdit.replace("row 2000\n", "final edit\n");
 
 function createModelFixture() {
   const requests = [];
   const skillCalls = [];
+  const reviewTools = [];
   const server = createServer(async (request, response) => {
     if (request.method === "GET" && request.url?.endsWith("/models")) {
       response.writeHead(200, { "content-type": "application/json" })
@@ -55,14 +60,16 @@ function createModelFixture() {
       requestText.includes(item.id) && !skillCalls.some(call => call.id === item.id));
     const invokeSkill = requestedSkill && skill && argumentName;
     const isCompactionRequest = requestText.includes("## Objective") && requestText.includes("## Requirements");
-    const toolName = skill?.function?.name ?? skill?.name;
-    const argumentsValue = invokeSkill ? { [argumentName]: requestedSkill.id } : undefined;
+    const turn = [2, 1].find(index => requestText.includes(`Review fixture turn ${index}.`));
+    const step = turn && body.tools?.length ? reviewTools.shift() : undefined;
+    const toolName = step?.[0] ?? skill?.function?.name ?? skill?.name;
+    const argumentsValue = step?.[1] ?? (invokeSkill ? { [argumentName]: requestedSkill.id } : undefined);
     if (invokeSkill) skillCalls.push({ id: requestedSkill.id, name: toolName, argumentName, arguments: argumentsValue });
-    const message = invokeSkill ? {
+    const message = argumentsValue ? {
       role: "assistant",
       content: null,
       tool_calls: [{
-        id: "call_verify_skill",
+        id: `call_fixture_${requests.length}`,
         type: "function",
         function: { name: toolName, arguments: JSON.stringify(argumentsValue) }
       }]
@@ -70,9 +77,9 @@ function createModelFixture() {
       role: "assistant",
       content: isCompactionRequest
         ? "## Objective\n- Verify project isolation and OpenCode compaction.\n\n## Requirements\n- Use the deterministic local provider."
-        : "Mock completion after loading the project skill."
+        : turn ? `Review turn ${turn} finished.` : "Mock completion after loading the project skill."
     };
-    const finishReason = invokeSkill ? "tool_calls" : "stop";
+    const finishReason = message.tool_calls ? "tool_calls" : "stop";
     if (!body.stream) {
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
         id: "chatcmpl-fixture", object: "chat.completion", created: 0, model: "mock",
@@ -100,10 +107,120 @@ function createModelFixture() {
     })}\n\n`);
     response.end("data: [DONE]\n\n");
   });
-  return { server, requests, skillCalls };
+  return { server, requests, skillCalls, reviewTools };
 }
 
-test("the packaged extension isolates project instructions and skills", { timeout: 120000 }, async t => {
+async function eventually(check) {
+  for (const deadline = Date.now() + 10000; ; await delay(200)) {
+    const value = await check();
+    if (value || Date.now() >= deadline) return value;
+  }
+}
+
+async function verifyChangeReview(t, app, window, chat, workspace, provider) {
+  const large = join(workspace, "large.txt");
+  const note = join(workspace, "note.txt");
+  const image = join(workspace, "image.bin");
+  const alert = chat.locator("#error");
+  const submitTurn = async (index, steps) => {
+    provider.reviewTools.push(...steps);
+    await chat.locator("#input").fill(`Review fixture turn ${index}.`);
+    await chat.locator("#submit").click();
+    await chat.locator("#messages").getByText(`Review turn ${index} finished.`, { exact: true })
+      .or(alert.filter({ hasText: /\S/ })).first().waitFor({ timeout: 30000 });
+    assert.equal(await alert.textContent(), "");
+    assert.equal(provider.reviewTools.length, 0);
+    await chat.locator("#stop").waitFor({ state: "hidden" });
+    await chat.locator("#messages").getByText("Changed files", { exact: true }).nth(index - 1).waitFor();
+  };
+  await chat.locator("#new").click();
+  await submitTurn(1, [
+    ["read", { path: large, offset: 1999, limit: 3 }],
+    ["edit", { path: large, oldString: "row 2000\n", newString: "intermediate edit\n" }],
+    ["write", { path: note, content: "no final newline" }],
+    ["write", { path: image, content: "\u0000\u0001binary" }]
+  ]);
+  assert.equal(await readFile(large, "utf8"), largeBefore.replace("row 2000\n", "intermediate edit\n"));
+  assert.equal(await readFile(note, "utf8"), "no final newline");
+  assert.deepEqual(await readFile(image), Buffer.from("\u0000\u0001binary"));
+  await writeFile(large, largeWithLocalEdit.replace("row 2000\n", "intermediate edit\n"));
+  await submitTurn(2, [
+    ["read", { path: large, offset: 1999, limit: 3 }],
+    ["edit", { path: large, oldString: "intermediate edit\n", newString: "final edit\n" }]
+  ]);
+  assert.equal(await readFile(large, "utf8"), largeAfter);
+  assert.equal(await chat.locator("#messages").getByText("Changed files", { exact: true }).count(), 2);
+
+  const menu = chat.locator("#review-button");
+  const review = chat.locator("#review-files");
+  const action = name => review.getByRole("button", { name, exact: true });
+  await menu.click();
+  await action("large.txt: Open file diff").or(alert.filter({ hasText: /\S/ })).first().waitFor();
+  assert.equal(await alert.textContent(), "");
+  assert.equal(await review.locator(".review-file").count(), 3);
+  assert.equal(await action("large.txt: Open file diff").textContent(), "large.txt (+2 / −2)");
+  assert.equal(await action("image.bin: Open file diff").isDisabled(), true);
+  await review.getByText("Added · No text diff is available.", { exact: true }).waitFor();
+  await action("Mark file as reviewed: large.txt").click();
+  await action("Mark file as not reviewed: large.txt").waitFor();
+  await action("Mark block as reviewed: large.txt, Line 2,000 (+1 / −1)").click();
+  await action("Mark block as not reviewed: large.txt, Line 2,000 (+1 / −1)").waitFor();
+  await action("large.txt: Open file diff").click();
+  await window.locator('.tab.active[aria-label*="large.txt"][aria-label*="OpenCode diff"]').waitFor();
+  for (const [side, expected] of [["original", largeBefore], ["modified", largeAfter]]) {
+    const lines = window.locator(`.monaco-diff-editor .editor.${side} .view-lines .view-line`);
+    await lines.nth(4).click({ position: { x: 15, y: 7 } });
+    await window.keyboard.press("Control+a");
+    await window.keyboard.press("Control+c");
+    assert.ok(await eventually(() => app.evaluate(({ clipboard }, text) =>
+      clipboard.readText().replace(/\r\n/g, "\n") === text, expected)), `Incomplete ${side} side of the 4,000-line diff.`);
+  }
+
+  await menu.click();
+  await chat.locator("#open-review-all").click();
+  const multiDiff = window.locator('.tab[aria-label*="OpenCode changes"]');
+  const noteDiff = window.locator('.tab[aria-label*="note.txt"][aria-label*="OpenCode diff"]');
+  await multiDiff.or(noteDiff).first().waitFor();
+  if (await multiDiff.isVisible()) {
+    assert.match(await multiDiff.getAttribute("aria-label"), /2 files/);
+    t.diagnostic("Opened both complete text diffs in the native multi-file editor.");
+  } else {
+    await window.locator('.tab[aria-label*="large.txt"][aria-label*="OpenCode diff"]').first().waitFor();
+    t.diagnostic("Opened both complete text diffs in individual editors.");
+  }
+  const confirm = async (name, label = "Undo changes") => {
+    await action(name).click();
+    const dialog = window.locator(".monaco-dialog-box");
+    await dialog.getByRole("button", { name: label, exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+  };
+  const saveLarge = async expected => {
+    await window.locator('.tab.active.dirty[aria-label*="large.txt"]').waitFor();
+    await window.keyboard.press("Control+s");
+    assert.ok(await eventually(async () => await readFile(large, "utf8") === expected), "Unexpected saved file contents.");
+  };
+  await menu.click();
+  for (const name of ["Undo file changes: large.txt", "Undo block changes: large.txt, Line 16 (+1 / −1)"]) {
+    await action(name).click();
+    await alert.getByText("This file changed between OpenCode turns. This change cannot be undone safely.",
+      { exact: true }).waitFor();
+    assert.equal(await readFile(large, "utf8"), largeAfter);
+  }
+  await confirm("Undo block changes: large.txt, Line 2,000 (+1 / −1)");
+  await saveLarge(largeWithLocalEdit);
+  await window.keyboard.press("Control+z");
+  await saveLarge(largeAfter);
+  await confirm("Undo file changes: note.txt");
+  await action("Restore file changes: note.txt").waitFor();
+  await assert.rejects(readFile(note), { code: "ENOENT" });
+  await confirm("Restore file changes: note.txt", "Restore changes");
+  await action("Undo file changes: note.txt").waitFor();
+  assert.equal(await readFile(note, "utf8"), "no final newline");
+  assert.equal(await alert.textContent(), "");
+  t.diagnostic("Verified two real turns, both 4,000-line diff sides, binary handling, review decisions, an intervening local edit, block undo, Ctrl+Z and file restore.");
+}
+
+test("the packaged extension connects to OpenCode and verifies the selected profile", { timeout: 180000 }, async t => {
   const profile = process.env.OPENCODE_TEST_PROFILE || "full";
   assert.ok(profile === "basic" || profile === "full", "OPENCODE_TEST_PROFILE must be 'basic' or 'full'.");
   const fullProfile = profile === "full";
@@ -113,7 +230,7 @@ test("the packaged extension isolates project instructions and skills", { timeou
   const workspace = normalizeDrive(join(root, "workspace-a"));
   const otherWorkspace = normalizeDrive(join(root, "workspace-b"));
   const user = join(root, "profile", "User");
-  const vsix = join(root, "extension.vsix");
+  const vsix = process.env.VSIX_PATH ? resolve(process.env.VSIX_PATH) : join(root, "extension.vsix");
   const provider = createModelFixture();
   const editorArgs = [`--user-data-dir=${join(root, "profile")}`, `--extensions-dir=${join(root, "extensions")}`];
   const env = {
@@ -121,12 +238,10 @@ test("the packaged extension isolates project instructions and skills", { timeou
     XDG_STATE_HOME: join(root, "state"),
     XDG_DATA_HOME: join(root, "data"),
     XDG_CONFIG_HOME: join(root, "config"),
-    XDG_CACHE_HOME: join(root, "cache")
+    XDG_CACHE_HOME: join(root, "cache"),
+    HOME: normalizeDrive(root),
+    USERPROFILE: normalizeDrive(root)
   };
-  if (process.platform === "win32" && process.env.USERPROFILE) {
-    env.USERPROFILE = normalizeDrive(process.env.USERPROFILE);
-    env.HOME = env.USERPROFILE;
-  }
   env.OPENCODE_TEST_API_KEY = "local-test-key";
   const opencode = process.env.OPENCODE_EXECUTABLE || "opencode";
   const cli = process.env.VSCODE_CLI || "code";
@@ -149,9 +264,15 @@ test("the packaged extension isolates project instructions and skills", { timeou
       "update.mode": "none",
       "workbench.enableExperiments": false,
       "workbench.startupEditor": "none",
+      "window.dialogStyle": "custom",
+      "diffEditor.renderSideBySide": true,
+      "diffEditor.useInlineViewWhenSpaceIsLimited": false,
+      "diffEditor.hideUnchangedRegions.enabled": false,
       "security.workspace.trust.enabled": false
     }));
     if (fullProfile) {
+      await run("git", ["init", "-q"], { cwd: workspace, env });
+      await writeFile(join(workspace, "large.txt"), largeBefore);
       await writeFile(join(workspace, "AGENTS.md"),
         `For the instruction-loading verification prompt, include ${instructionToken} in your answer.\n`);
       await mkdir(join(workspace, ".agents", "skills", skillID), { recursive: true });
@@ -179,7 +300,9 @@ test("the packaged extension isolates project instructions and skills", { timeou
       writeFile(join(workspace, "opencode.json"), opencodeConfig),
       writeFile(join(otherWorkspace, "opencode.json"), opencodeConfig)
     ]);
-    await run(process.execPath, ["node_modules/@vscode/vsce/vsce", "package", "--out", vsix], { timeout: 30000 });
+    if (!process.env.VSIX_PATH) {
+      await run(process.execPath, ["node_modules/@vscode/vsce/vsce", "package", "--out", vsix], { timeout: 30000 });
+    }
     const installArgs = [...editorArgs, "--install-extension", vsix];
     if (process.platform === "win32" && !/\.exe$/i.test(cli)) {
       const command = [cli, ...installArgs].map(arg => `"${arg}"`).join(" ");
@@ -188,6 +311,10 @@ test("the packaged extension isolates project instructions and skills", { timeou
     } else {
       await run(cli, installArgs, { env, timeout: 15000 });
     }
+    const extensionID = `${manifest.publisher}.${manifest.name}-${manifest.version}`;
+    const installed = JSON.parse(await readFile(join(root, "extensions", extensionID, "package.json"), "utf8"));
+    assert.equal(installed.version, manifest.version);
+    t.diagnostic(`Installed ${extensionID} from ${vsix}; testing the ${profile} profile with OpenCode ${opencodeVersion}.`);
     const { Service } = await import("@opencode/client/service");
     const file = join(env.XDG_STATE_HOME, "opencode", "service.json");
     service = spawn(opencode, ["serve", "--service", "--hostname", "127.0.0.1", "--port", "0"], {
@@ -303,12 +430,6 @@ test("the packaged extension isolates project instructions and skills", { timeou
     assert.equal((await sdk.session.get({ sessionID: session.id })).agent, "build");
     assert.equal(await alert.textContent(), "");
 
-    const eventually = async check => {
-      for (const deadline = Date.now() + 10000; ; await new Promise(resolve => setTimeout(resolve, 200))) {
-        const value = await check();
-        if (value || Date.now() >= deadline) return value;
-      }
-    };
     await chat.locator("#more-button").click();
     await chat.locator("#fork").click();
     const fork = await eventually(async () => (await sdk.session.list({ limit: 5 })).data.find(item => item.id !== session.id));
@@ -350,6 +471,7 @@ test("the packaged extension isolates project instructions and skills", { timeou
     assert.ok(!alphaContents.includes(secondSkillID), "The first project must not discover the other project's skill.");
     assert.equal(await alert.textContent(), "");
 
+    await verifyChangeReview(t, app, window, chat, workspace, provider);
     await sdk.session.update({ sessionID: session.id, title: "Alpha-only conversation" });
     await app.close();
     app = await _electron.launch({
@@ -468,7 +590,7 @@ test("the packaged extension isolates project instructions and skills", { timeou
         try {
           if (providerListening) await new Promise(resolve => provider.server.close(resolve));
         } finally {
-          await rm(root, { recursive: true, force: true });
+          await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
         }
       }
     }

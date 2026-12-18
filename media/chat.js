@@ -29,10 +29,9 @@
   const reviewButton = document.getElementById("review-button");
   const reviewFilesContainer = document.getElementById("review-files");
   const openReviewAllButton = document.getElementById("open-review-all");
-  const reviewOpenButtons = new Set();
-  const reviewDecisionButtons = new Set();
-  const reviewUndoButtons = new Set();
-  const reviewRestoreButtons = new Set();
+  const reviewButtons = new Set();
+  const reviewEditButtons = new Set();
+  const expandedReviewFolders = new Set();
   const jump = document.getElementById("jump");
   const copyStatus = document.getElementById("copy-status");
   const attachmentsContainer = document.getElementById("attachments");
@@ -192,12 +191,8 @@
     reviewButton.setAttribute("aria-disabled", String(busy || !selected));
     reviewButton.tabIndex = busy || !selected ? -1 : 0;
     openReviewAllButton.disabled = busy || reviewActionPending || !reviewFiles.some(file => file.textDiff && file.complete);
-    for (const button of reviewOpenButtons) button.disabled = busy || reviewActionPending ||
-      button.getAttribute("data-complete") !== "true";
-    for (const button of reviewDecisionButtons) button.disabled = busy || reviewActionPending;
-    for (const button of reviewUndoButtons) button.disabled = busy || reviewActionPending ||
-      button.getAttribute("data-complete") !== "true";
-    for (const button of reviewRestoreButtons) button.disabled = busy || reviewActionPending;
+    for (const button of reviewButtons) button.disabled = busy || reviewActionPending;
+    for (const button of reviewEditButtons) button.disabled = changeLocked || reviewActionPending;
     for (const button of editButtons) button.disabled = changeLocked;
     attachActiveButton.disabled = busy;
     attachFilesButton.disabled = busy;
@@ -256,24 +251,32 @@
     if (current || !selected) conversationTitle.textContent = current?.title ?? text.newConversation;
   }
 
-  function renderReviewFiles() {
+  function reviewAction(label, description, message) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "transcript-button";
+    button.textContent = label;
+    button.title = description.replace("{0}", () => message.path);
+    button.setAttribute("aria-label", button.title);
+    button.addEventListener("click", () => {
+      if (!selected || button.disabled || reviewActionPending) return;
+      reviewActionPending = true;
+      syncControls();
+      send({ ...message, sessionID: selected });
+    });
+    if (message.type === "reviewDecision") reviewButtons.add(button);
+    else reviewEditButtons.add(button);
+    return button;
+  }
+
+  function renderReviewFiles(failure) {
     reviewFilesContainer.replaceChildren();
-    reviewOpenButtons.clear();
-    reviewDecisionButtons.clear();
-    reviewUndoButtons.clear();
-    reviewRestoreButtons.clear();
-    if (reviewLoading) {
-      const loading = document.createElement("div");
-      loading.className = "menu-empty";
-      loading.textContent = text.loadingChanges;
-      reviewFilesContainer.append(loading);
-      openReviewAllButton.disabled = true;
-      return;
-    }
-    if (!reviewFiles.length) {
+    reviewButtons.clear();
+    reviewEditButtons.clear();
+    if (failure || reviewLoading || !reviewFiles.length) {
       const empty = document.createElement("div");
       empty.className = "menu-empty";
-      empty.textContent = text.noConversationChanges;
+      empty.textContent = failure || (reviewLoading ? text.loadingChanges : text.noConversationChanges);
       reviewFilesContainer.append(empty);
       openReviewAllButton.disabled = true;
       return;
@@ -288,16 +291,23 @@
       }
       folder.files.push(file);
     }
-    const appendTree = (folder, container) => {
+    const appendTree = (folder, container, prefix) => {
       for (const [name, child] of [...folder.folders].sort(([left], [right]) => left.localeCompare(right))) {
         const details = document.createElement("details");
         details.className = "review-folder";
+        const path = `${prefix}${name}/`;
+        details.open = expandedReviewFolders.has(path);
+        details.addEventListener("toggle", () => {
+          if (!details.isConnected) return;
+          if (details.open) expandedReviewFolders.add(path);
+          else expandedReviewFolders.delete(path);
+        });
         const summary = document.createElement("summary");
         summary.textContent = name;
         const nested = document.createElement("div");
         nested.className = "review-children";
         details.append(summary, nested);
-        appendTree(child, nested);
+        appendTree(child, nested, path);
         container.append(details);
       }
       for (const file of folder.files.sort((left, right) => left.path.localeCompare(right.path))) {
@@ -310,104 +320,45 @@
         open.textContent = `${name} (+${integers.format(file.additions)} / −${integers.format(file.deletions)})`;
         open.title = file.path;
         open.setAttribute("aria-label", `${file.path}: ${text.openFileDiff}`);
-        open.setAttribute("data-complete", String(file.textDiff && file.complete));
         open.disabled = !file.textDiff || !file.complete;
         open.addEventListener("click", () => {
           if (!selected || open.disabled) return;
           reviewMenu.open = false;
           send({ type: "openReviewFile", sessionID: selected, path: file.path });
         });
-        reviewOpenButtons.add(open);
+        if (!open.disabled) reviewButtons.add(open);
         const info = document.createElement("small");
-        info.textContent = `${text[file.status]} · ${file.textDiff
-          ? file.complete ? text.openFileDiff : text.incompleteDiff : text.incompleteDiff}`;
-        const decision = document.createElement("button");
-        decision.type = "button";
-        decision.className = "review-decision";
-        decision.textContent = file.reviewed ? text.markUnreviewed : text.markReviewed;
-        decision.setAttribute("aria-label", (file.reviewed ? text.markFileUnreviewed : text.markFileReviewed)
-          .replace("{0}", () => file.path));
-        decision.addEventListener("click", () => {
-          if (!selected || isBusy() || reviewActionPending) return;
-          reviewActionPending = true;
-          syncControls();
-          send({ type: "reviewDecision", sessionID: selected, path: file.path, target: "file",
-            id: file.path, reviewed: !file.reviewed });
-        });
-        reviewDecisionButtons.add(decision);
-        const undoFile = document.createElement("button");
-        undoFile.type = "button";
-        undoFile.className = "review-decision";
-        undoFile.textContent = text.undoFileChanges;
-        undoFile.setAttribute("aria-label", text.undoFileChangesFor.replace("{0}", () => file.path));
-        undoFile.setAttribute("data-complete", String(file.textDiff && file.complete));
-        undoFile.addEventListener("click", () => {
-          if (!selected || isBusy() || reviewActionPending || undoFile.disabled) return;
-          reviewActionPending = true;
-          syncControls();
-          send({ type: "undoReviewFile", sessionID: selected, path: file.path });
-        });
-        reviewUndoButtons.add(undoFile);
-        row.append(open, info, decision, undoFile);
+        info.textContent = `${text[file.status]} · ${!file.textDiff ? text.noTextDiff
+          : file.complete ? text.openFileDiff : text.incompleteDiff}`;
+        row.append(open, info, reviewAction(file.reviewed ? text.reviewed : text.keep,
+          file.reviewed ? text.markFileUnreviewed : text.markFileReviewed,
+          { type: "reviewDecision", path: file.path, target: "file", id: file.path, reviewed: !file.reviewed }));
         if (file.restoreAvailable) {
-          const restoreFile = document.createElement("button");
-          restoreFile.type = "button";
-          restoreFile.className = "review-decision";
-          restoreFile.textContent = text.restoreFileChanges;
-          restoreFile.setAttribute("aria-label", text.restoreFileChangesFor.replace("{0}", () => file.path));
-          restoreFile.addEventListener("click", () => {
-            if (!selected || isBusy() || reviewActionPending) return;
-            reviewActionPending = true;
-            syncControls();
-            send({ type: "restoreReviewFile", sessionID: selected, path: file.path });
-          });
-          reviewRestoreButtons.add(restoreFile);
-          row.append(restoreFile);
+          row.append(reviewAction(text.restoreFileChanges, text.restoreFileChangesFor,
+            { type: "restoreReviewFile", path: file.path }));
+        } else if (!open.disabled) {
+          row.append(reviewAction(text.undoFileChanges, text.undoFileChangesFor,
+            { type: "undoReviewFile", path: file.path }));
         }
         for (const block of file.blocks) {
           const blockRow = document.createElement("div");
           blockRow.className = "review-block";
           const blockSummary = document.createElement("small");
-          blockSummary.textContent = `+${integers.format(block.additions)} / −${integers.format(block.deletions)}`;
-          const blockDecision = document.createElement("button");
-          blockDecision.type = "button";
-          blockDecision.className = "review-decision";
-          blockDecision.textContent = block.reviewed ? text.markUnreviewed : text.markReviewed;
-          blockDecision.setAttribute("aria-label", (block.reviewed ? text.markBlockUnreviewed : text.markBlockReviewed)
-            .replace("{0}", () => file.path)
-            .replace("{1}", () => integers.format(block.additions))
-            .replace("{2}", () => integers.format(block.deletions)));
-          blockDecision.addEventListener("click", () => {
-            if (!selected || isBusy() || reviewActionPending) return;
-            reviewActionPending = true;
-            syncControls();
-            send({ type: "reviewDecision", sessionID: selected, path: file.path, target: "block",
-              id: block.id, reviewed: !block.reviewed });
-          });
-          reviewDecisionButtons.add(blockDecision);
-          const undoBlock = document.createElement("button");
-          undoBlock.type = "button";
-          undoBlock.className = "review-decision";
-          undoBlock.textContent = text.undoBlockChanges;
-          undoBlock.setAttribute("aria-label", text.undoBlockChangesFor
-            .replace("{0}", () => file.path)
-            .replace("{1}", () => integers.format(block.additions))
-            .replace("{2}", () => integers.format(block.deletions)));
-          undoBlock.setAttribute("data-complete", String(file.textDiff && file.complete));
-          undoBlock.addEventListener("click", () => {
-            if (!selected || isBusy() || reviewActionPending || undoBlock.disabled) return;
-            reviewActionPending = true;
-            syncControls();
-            send({ type: "undoReviewBlock", sessionID: selected, path: file.path, blockID: block.id });
-          });
-          reviewUndoButtons.add(undoBlock);
-          blockRow.append(blockSummary, blockDecision, undoBlock);
+          blockSummary.textContent = text.blockSummary.replace("{0}", integers.format(block.line))
+            .replace("{1}", integers.format(block.additions)).replace("{2}", integers.format(block.deletions));
+          blockRow.append(blockSummary, reviewAction(block.reviewed ? text.reviewed : text.keep,
+            (block.reviewed ? text.markBlockUnreviewed : text.markBlockReviewed).replace("{1}", blockSummary.textContent),
+            { type: "reviewDecision", path: file.path, target: "block", id: block.id, reviewed: !block.reviewed }));
+          if (!file.restoreAvailable) {
+            blockRow.append(reviewAction(text.undoBlockChanges, text.undoBlockChangesFor.replace("{1}", blockSummary.textContent),
+              { type: "undoReviewBlock", path: file.path, blockID: block.id }));
+          }
           row.append(blockRow);
         }
         container.append(row);
       }
     };
-    appendTree(root, reviewFilesContainer);
+    appendTree(root, reviewFilesContainer, "");
     syncControls();
   }
 
@@ -795,6 +746,7 @@
     dismissFileSuggestions();
     loadedChanges.clear();
     changeIDs.clear();
+    expandedReviewFolders.clear();
     reviewFiles = [];
     reviewLoaded = false;
     reviewLoading = false;
@@ -1338,8 +1290,10 @@
     } else if (message.type === "copied") {
       copyStatus.textContent = text.copied;
     } else if (message.type === "error") {
-      reviewLoading = false;
-      renderReviewFiles();
+      if (reviewLoading) {
+        reviewLoading = false;
+        renderReviewFiles(message.message);
+      }
       error.textContent = message.message;
     }
   });

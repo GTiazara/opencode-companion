@@ -61,8 +61,11 @@ test("snapshots and stream updates validate their nested data", () => {
   };
   assert.ok(isOutgoing({ type: "conversationChanges", sessionID: "s1", files: [reviewFile] }));
   assert.ok(isOutgoing({ type: "conversationChanges", sessionID: "s1", files: [{
-    ...reviewFile, blocks: [{ id: "block-1", additions: 1, deletions: 1, reviewed: true }]
+    ...reviewFile, blocks: [{ id: "block-1", line: 1, additions: 1, deletions: 1, reviewed: true }]
   }] }));
+  assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1", files: [{
+    ...reviewFile, blocks: [{ id: "block-1", line: 0, additions: 1, deletions: 1, reviewed: true }]
+  }] }), false);
   assert.ok(isOutgoing({ type: "reviewActionFinished", sessionID: "s1" }));
   assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1",
     files: [{ ...reviewFile, status: "unknown" }] }), false);

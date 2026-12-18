@@ -75,7 +75,7 @@
     conversationChanges: { ...session, files: array(shape({
       path: string, status: oneOf("added", "modified", "deleted"), additions: count, deletions: count,
       textDiff: boolean, complete: boolean, reviewed: boolean, restoreAvailable: boolean, blocks: array(shape({
-        id: string, additions: count, deletions: count, reviewed: boolean
+        id: string, line: value => count(value) && value > 0, additions: count, deletions: count, reviewed: boolean
       }))
     })) },
     reviewActionFinished: session,

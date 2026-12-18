@@ -108,14 +108,14 @@ function setup(locale = "en") {
     reviewChanges: "Review conversation changes", openAllChanges: "Open all complete diffs",
     loadingChanges: "Loading changes...", noConversationChanges: "No changes in this conversation.",
     added: "Added", modified: "Modified", deleted: "Deleted", openFileDiff: "Open file diff",
-    incompleteDiff: "The full diff is unavailable.",
-    markReviewed: "Mark as reviewed", markUnreviewed: "Mark as not reviewed",
+    incompleteDiff: "The full diff is unavailable.", noTextDiff: "No text diff is available.",
+    blockSummary: "Line {0} (+{1} / −{2})", keep: "Keep", reviewed: "Reviewed",
     markFileReviewed: "Mark file as reviewed: {0}", markFileUnreviewed: "Mark file as not reviewed: {0}",
-    markBlockReviewed: "Mark block as reviewed: {0} (+{1} / −{2})",
-    markBlockUnreviewed: "Mark block as not reviewed: {0} (+{1} / −{2})",
+    markBlockReviewed: "Mark block as reviewed: {0}, {1}",
+    markBlockUnreviewed: "Mark block as not reviewed: {0}, {1}",
     undoFileChanges: "Undo file changes", undoFileChangesFor: "Undo file changes: {0}",
     restoreFileChanges: "Restore file changes", restoreFileChangesFor: "Restore file changes: {0}",
-    undoBlockChanges: "Undo block changes", undoBlockChangesFor: "Undo block changes: {0} (+{1} / −{2})",
+    undoBlockChanges: "Undo block changes", undoBlockChangesFor: "Undo block changes: {0}, {1}",
     usageTokens: "{0} tokens", usageContext: "Context: {0}", usageContextLimit: "Context: {0} / {1} ({2})",
     compacting: "Compacting...", editMessage: "Edit", noHistoryMatches: "No matching conversations."
   }).map(([key, value]) => [key, translate(value)]));
@@ -653,38 +653,32 @@ test("conversation review loads a folder tree and opens the selected complete di
 
   receive({ type: "conversationChanges", sessionID: "s1", files: [{
     path: "src/app.ts", status: "modified", additions: 2, deletions: 1,
-    textDiff: true, complete: true, reviewed: false, restoreAvailable: true,
-    blocks: [{ id: "block-1", additions: 2, deletions: 1, reviewed: false }]
+    textDiff: true, complete: true, reviewed: false, restoreAvailable: false,
+    blocks: [{ id: "block-1", line: 7, additions: 2, deletions: 1, reviewed: false }]
   }] });
   const folder = elements["review-files"].children[0];
   assert.equal(folder.children[0].textContent, "src");
-  const open = folder.children[1].children[0].children[0];
+  const [open, info, fileDecision, undoFile, block] = folder.children[1].children[0].children;
   assert.equal(open.textContent, "app.ts (+2 / −1)");
-  assert.equal(folder.children[1].children[0].children[1].textContent, "Modified · Open file diff");
+  assert.equal(info.textContent, "Modified · Open file diff");
   assert.equal(elements["open-review-all"].disabled, false);
-  const fileDecision = folder.children[1].children[0].children[2];
-  assert.equal(fileDecision.textContent, "Mark as reviewed");
+  assert.equal(fileDecision.textContent, "Keep");
   fileDecision.click();
   assert.deepEqual({ ...posted.at(-1) }, {
     type: "reviewDecision", sessionID: "s1", path: "src/app.ts", target: "file", id: "src/app.ts", reviewed: true
   });
   receive({ type: "reviewActionFinished", sessionID: "s1" });
-  const restoreFile = folder.children[1].children[0].children[4];
-  assert.equal(restoreFile.textContent, "Restore file changes");
-  restoreFile.click();
-  assert.deepEqual({ ...posted.at(-1) }, { type: "restoreReviewFile", sessionID: "s1", path: "src/app.ts" });
-  receive({ type: "reviewActionFinished", sessionID: "s1" });
-  folder.children[1].children[0].children[5].children[1].click();
+  assert.equal(block.children[0].textContent, "Line 7 (+2 / −1)");
+  block.children[1].click();
   assert.deepEqual({ ...posted.at(-1) }, {
     type: "reviewDecision", sessionID: "s1", path: "src/app.ts", target: "block", id: "block-1", reviewed: true
   });
   receive({ type: "reviewActionFinished", sessionID: "s1" });
-  const undoFile = folder.children[1].children[0].children[3];
   assert.equal(undoFile.textContent, "Undo file changes");
   undoFile.click();
   assert.deepEqual({ ...posted.at(-1) }, { type: "undoReviewFile", sessionID: "s1", path: "src/app.ts" });
   receive({ type: "reviewActionFinished", sessionID: "s1" });
-  folder.children[1].children[0].children[5].children[2].click();
+  block.children[2].click();
   assert.deepEqual({ ...posted.at(-1) }, {
     type: "undoReviewBlock", sessionID: "s1", path: "src/app.ts", blockID: "block-1"
   });
@@ -693,25 +687,32 @@ test("conversation review loads a folder tree and opens the selected complete di
   assert.deepEqual({ ...posted.at(-1) }, { type: "openReviewFile", sessionID: "s1", path: "src/app.ts" });
 });
 
-test("conversation review labels file status and actions in French", () => {
-  const { elements, receive } = setup("fr");
+test("conversation review labels file status, blocks and the replacement restore action in French", () => {
+  const { elements, posted, receive } = setup("fr");
   receive({ type: "sessions", sessions: [{ id: "s1", title: "Un" }], truncated: false });
   receive({ type: "selected", sessionID: "s1", title: "Un" });
   elements["review-menu"].open = true;
   elements["review-menu"].listeners.toggle();
-  receive({ type: "conversationChanges", sessionID: "s1", files: [{
+  const file = {
     path: "src/ajoute.ts", status: "added", additions: 3, deletions: 0,
-    textDiff: true, complete: true, reviewed: false, restoreAvailable: true,
-    blocks: [{ id: "block-fr", additions: 3, deletions: 0, reviewed: false }]
-  }] });
+    textDiff: true, complete: true, reviewed: false, restoreAvailable: false,
+    blocks: [{ id: "block-fr", line: 1, additions: 3, deletions: 0, reviewed: false }]
+  };
+  receive({ type: "conversationChanges", sessionID: "s1", files: [file] });
   const row = elements["review-files"].children[0].children[1].children[0];
   assert.equal(row.children[0].attributes["aria-label"], "src/ajoute.ts: Ouvrir le diff du fichier");
   assert.equal(row.children[1].textContent, "Ajouté · Ouvrir le diff du fichier");
   assert.equal(row.children[2].attributes["aria-label"], "Marquer le fichier comme relu : src/ajoute.ts");
   assert.equal(row.children[3].attributes["aria-label"], "Annuler les changements du fichier : src/ajoute.ts");
-  assert.equal(row.children[4].attributes["aria-label"], "Restaurer les changements du fichier : src/ajoute.ts");
-  assert.equal(row.children[5].children[1].attributes["aria-label"],
-    "Marquer le bloc comme relu : src/ajoute.ts (+3 / −0)");
-  assert.equal(row.children[5].children[2].attributes["aria-label"],
-    "Annuler les changements du bloc : src/ajoute.ts (+3 / −0)");
+  assert.equal(row.children[4].children[1].attributes["aria-label"],
+    "Marquer le bloc comme relu : src/ajoute.ts, Ligne 1 (+3 / −0)");
+  assert.equal(row.children[4].children[2].attributes["aria-label"],
+    "Annuler les changements du bloc : src/ajoute.ts, Ligne 1 (+3 / −0)");
+  receive({ type: "conversationChanges", sessionID: "s1", files: [{ ...file, restoreAvailable: true }] });
+  const restored = elements["review-files"].children[0].children[1].children[0];
+  assert.equal(restored.children[4].children.length, 2, "A restored file cannot be undone a second time.");
+  const restoreButton = restored.children[3];
+  assert.equal(restoreButton.attributes["aria-label"], "Restaurer les changements du fichier : src/ajoute.ts");
+  restoreButton.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "restoreReviewFile", sessionID: "s1", path: "src/ajoute.ts" });
 });

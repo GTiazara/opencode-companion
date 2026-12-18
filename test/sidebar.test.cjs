@@ -2,7 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
 const path = require("node:path");
-const { mkdtemp, mkdir, readFile, writeFile, rm } = require("node:fs/promises");
+const { mkdtemp, mkdir, readFile, writeFile, rm, symlink } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { OpenCodeGateway } = require("../dist/openCodeGateway.js");
@@ -159,7 +159,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
     }
   };
   const load = Module._load;
-  for (const file of ["extension", "chatController", "chatWebview", "explorerDropView", "workspaceContext", "terminalOutput"]) {
+  for (const file of ["extension", "chatController", "chatWebview", "codeChanges", "explorerDropView", "workspaceContext", "terminalOutput"]) {
     delete require.cache[require.resolve(`../dist/${file}.js`)];
   }
   Module._load = function (id, ...args) {
@@ -532,32 +532,39 @@ test("a missing active-session endpoint does not prevent reading the conversatio
   assert.equal(posted.some(message => message.type === "error"), false);
 });
 
-test("loads cumulative review changes only for the selected conversation", async t => {
+function reviewMessages(files = ["src/app.ts"], sessionID = session.id) {
+  return {
+    data: [
+      { id: `msg_${sessionID}`, type: "user", text: "Edit the project" },
+      { id: "answer", type: "assistant", content: [], time: { created: 0, completed: 1 },
+        snapshot: { start: "before", end: "after", files } }
+    ],
+    cursor: {}
+  };
+}
+
+test("loads cumulative and per-response changes only for the selected conversation", async t => {
   const { provider, posted, dispose } = setup();
   t.after(dispose);
   const chat = provider.chat;
-  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  const second = { ...session, id: "another-session" };
+  stubConnection(t, chat, async () => ({ data: [session, second], cursor: {} }));
   await chat.handle({ type: "ready" });
   chat.client.sdk.session.get = async () => ({});
-  chat.client.sdk.message.list = async () => ({
-    data: [{
-      id: "answer", type: "assistant", content: [], time: { completed: 1 },
-      snapshot: { start: "before", end: "after", files: ["src/app.ts"] }
-    }],
-    cursor: {}
-  });
-  let diffInput;
+  chat.client.sdk.message.list = async () => reviewMessages();
+  const requests = [];
   chat.client.sdk.session.diff = async input => {
-    diffInput = input;
+    requests.push(input);
     return [{ file: "src/app.ts", status: "modified", additions: 2, deletions: 1,
-      patch: "@@ -1 +1 @@\n-old\n+new\n" }];
+      patch: "@@ -1 +1,2 @@\n-old\n+new\n+extra\n" }];
   };
   await chat.select(session.id);
   posted.length = 0;
+  await chat.handle({ type: "responseChanges", sessionID: session.id, messageID: "answer" });
   await chat.handle({ type: "loadReview", sessionID: session.id });
-  assert.deepEqual(diffInput, {
-    sessionID: session.id, from: "before", to: "after", context: Number.MAX_SAFE_INTEGER
-  });
+  const expected = { sessionID: session.id, from: "msg_session", to: "msg_session", context: 1_000_000 };
+  assert.deepEqual(requests, [expected, expected]);
+  assert.equal(posted.find(message => message.type === "responseChanges").files[0].textDiff, true);
   assert.deepEqual(posted.find(message => message.type === "conversationChanges").files.map(file => ({
     path: file.path, status: file.status, additions: file.additions, deletions: file.deletions, complete: file.complete
   })), [{ path: "src/app.ts", status: "modified", additions: 2, deletions: 1, complete: true }]);
@@ -565,6 +572,38 @@ test("loads cumulative review changes only for the selected conversation", async
     /Select a valid conversation first/);
   assert.equal(posted.some(message => message.type === "conversationChanges" &&
     message.sessionID === "another-session"), false);
+  let finish;
+  chat.client.sdk.message.list = () => new Promise(resolve => { finish = resolve; });
+  const selecting = chat.select(second.id);
+  await chat.handle({ type: "loadReview", sessionID: second.id });
+  assert.deepEqual(posted.findLast(message => message.type === "conversationChanges").files, []);
+  assert.equal(requests.length, 2);
+  finish({ data: [], cursor: {} });
+  await selecting;
+});
+
+test("an unavailable diff API reports a localized error, leaves chat usable and allows retry", async t => {
+  const { provider, posted, vscode, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  chat.client.sdk.session.get = async () => ({});
+  chat.client.sdk.message.list = async () => reviewMessages();
+  await chat.select(session.id);
+  chat.client.sdk.session.diff = async () => {
+    throw Object.assign(new Error("Not found"), { name: "ClientError", cause: { status: 404 } });
+  };
+  vscode.env.language = "fr";
+  await assert.rejects(chat.handle({ type: "loadReview", sessionID: session.id }), /Ce service OpenCode ne fournit pas/);
+  await chat.handle({ type: "refresh" });
+  assert.equal(posted.findLast(message => message.type === "messages").messages[0].text, "Edit the project");
+  chat.client.sdk.session.diff = async () => [{ file: "src/app.ts", status: "modified", additions: 1, deletions: 1,
+    patch: "@@ -30 +30 @@\n-old\n+new\n" }];
+  await chat.handle({ type: "loadReview", sessionID: session.id });
+  assert.equal(posted.findLast(message => message.type === "conversationChanges").files[0].complete, false);
+  await assert.rejects(chat.handle({ type: "undoReviewFile", path: "src/app.ts", sessionID: session.id }),
+    /Le diff complet est indisponible/);
 });
 
 test("review decisions persist across panel recreation and stay isolated by conversation", async t => {
@@ -575,13 +614,7 @@ test("review decisions persist across panel recreation and stay isolated by conv
   stubConnection(t, chat, async () => ({ data: [session, secondSession], cursor: {} }));
   await chat.handle({ type: "ready" });
   chat.client.sdk.session.get = async () => ({});
-  chat.client.sdk.message.list = async ({ sessionID }) => ({
-    data: [{
-      id: `${sessionID}-answer`, type: "assistant", content: [], time: { completed: 1 },
-      snapshot: { start: `${sessionID}-before`, end: `${sessionID}-after`, files: ["src/app.ts"] }
-    }],
-    cursor: {}
-  });
+  chat.client.sdk.message.list = async ({ sessionID }) => reviewMessages(["src/app.ts"], sessionID);
   chat.client.sdk.session.diff = async () => [{
     file: "src/app.ts", status: "modified", additions: 1, deletions: 1,
     patch: "@@ -1 +1 @@\n-old\n+new\n"
@@ -600,9 +633,10 @@ test("review decisions persist across panel recreation and stay isolated by conv
     target: "file", id: file.path, reviewed: true });
   await chat.handle({ type: "reviewDecision", sessionID: session.id, path: file.path,
     target: "block", id: blockID, reviewed: true });
-  assert.deepEqual([...reviewStorageValues.values()], [{
-    files: ["src/app.ts"], blocks: { "src/app.ts": [blockID] }
-  }]);
+  const [saved] = reviewStorageValues.values();
+  assert.equal(saved.length, 2);
+  assert.ok(saved.includes(blockID));
+  assert.ok(saved.every(id => /^[a-f0-9]+$/.test(id)), "Only review identifiers should be persisted.");
 
   await chat.handle({ type: "select", sessionID: secondSession.id });
   posted.length = 0;
@@ -617,17 +651,8 @@ test("review decisions persist across panel recreation and stay isolated by conv
   stubConnection(t, otherChat, async () => ({ data: [session], cursor: {} }));
   await otherChat.handle({ type: "ready" });
   otherChat.client.sdk.session.get = async () => ({});
-  otherChat.client.sdk.message.list = async () => ({
-    data: [{
-      id: "session-answer", type: "assistant", content: [], time: { completed: 1 },
-      snapshot: { start: "session-before", end: "session-after", files: ["src/app.ts"] }
-    }],
-    cursor: {}
-  });
-  otherChat.client.sdk.session.diff = async () => [{
-    file: "src/app.ts", status: "modified", additions: 1, deletions: 1,
-    patch: "@@ -1 +1 @@\n-old\n+new\n"
-  }];
+  otherChat.client.sdk.message.list = chat.client.sdk.message.list;
+  otherChat.client.sdk.session.diff = chat.client.sdk.session.diff;
   await otherChat.handle({ type: "select", sessionID: session.id });
   otherWorkspace.posted.length = 0;
   await otherChat.handle({ type: "loadReview", sessionID: session.id });
@@ -641,23 +666,22 @@ test("review decisions persist across panel recreation and stay isolated by conv
   stubConnection(t, reopened, async () => ({ data: [session, secondSession], cursor: {} }));
   await reopened.handle({ type: "ready" });
   reopened.client.sdk.session.get = async () => ({});
-  reopened.client.sdk.message.list = async () => ({
-    data: [{
-      id: "session-answer", type: "assistant", content: [], time: { completed: 1 },
-      snapshot: { start: "session-before", end: "session-after", files: ["src/app.ts"] }
-    }],
-    cursor: {}
-  });
-  reopened.client.sdk.session.diff = async () => [{
-    file: "src/app.ts", status: "modified", additions: 1, deletions: 1,
-    patch: "@@ -1 +1 @@\n-old\n+new\n"
-  }];
+  reopened.client.sdk.message.list = chat.client.sdk.message.list;
+  reopened.client.sdk.session.diff = chat.client.sdk.session.diff;
   await reopened.handle({ type: "select", sessionID: session.id });
   posted.length = 0;
   await reopened.handle({ type: "loadReview", sessionID: session.id });
   const restored = posted.find(message => message.type === "conversationChanges").files[0];
   assert.equal(restored.reviewed, true);
   assert.equal(restored.blocks[0].reviewed, true);
+  reopened.client.sdk.session.diff = async () => [{
+    file: "src/app.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+newer\n"
+  }];
+  await reopened.handle({ type: "refresh" });
+  await reopened.handle({ type: "loadReview", sessionID: session.id });
+  const updated = posted.findLast(message => message.type === "conversationChanges").files[0];
+  assert.equal(updated.reviewed, false);
+  assert.equal(updated.blocks[0].reviewed, false);
 });
 
 test("review undo restores modified, added, and deleted files and exposes a safe file restore", async t => {
@@ -673,18 +697,12 @@ test("review undo restores modified, added, and deleted files and exposes a safe
   stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
   await chat.handle({ type: "ready" });
   chat.client.sdk.session.get = async () => ({});
-  chat.client.sdk.message.list = async () => ({
-    data: [{
-      id: "answer", type: "assistant", content: [], time: { completed: 1 },
-      snapshot: { start: "before", end: "after", files: ["src/whole.ts", "src/block.ts", "src/added.ts", "src/deleted.ts"] }
-    }],
-    cursor: {}
-  });
+  chat.client.sdk.message.list = async () => reviewMessages(files.map(file => file.file));
   const files = [
     { file: "src/whole.ts", status: "modified", additions: 1, deletions: 1,
       patch: "@@ -1,3 +1,3 @@\n head\n-old\n+new\n keep\n" },
     { file: "src/block.ts", status: "modified", additions: 1, deletions: 1,
-      patch: "@@ -2 +2 @@\n-before\n+after\n" },
+      patch: "@@ -1,3 +1,3 @@\n first\n-before\n+after\n third\n" },
     { file: "src/added.ts", status: "added", additions: 1, deletions: 0,
       patch: "@@ -0,0 +1 @@\n+new file\n" },
     { file: "src/deleted.ts", status: "deleted", additions: 0, deletions: 1,
@@ -732,6 +750,12 @@ test("review undo restores modified, added, and deleted files and exposes a safe
   }), /changed after the review undo/);
   assert.equal(deletedDocument.getText(), "user edit\n");
   deletedDocument.content = "old file\n";
+  await writeFile(deletedDocument.uri.fsPath, "external change\n");
+  await assert.rejects(chat.handle({
+    type: "restoreReviewFile", sessionID: session.id, path: "src/deleted.ts"
+  }), /changed after the review undo/);
+  assert.equal(await readFile(deletedDocument.uri.fsPath, "utf8"), "external change\n");
+  await writeFile(deletedDocument.uri.fsPath, "old file\n");
   await chat.handle({ type: "restoreReviewFile", sessionID: session.id, path: "src/deleted.ts" });
   await assert.rejects(readFile(path.join(directory, "src", "deleted.ts"), "utf8"), { code: "ENOENT" });
   assert.equal(workspaceEdits.length, 2);
@@ -753,13 +777,7 @@ test("review undo refuses unsaved user changes and leaves them untouched", async
   stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
   await chat.handle({ type: "ready" });
   chat.client.sdk.session.get = async () => ({});
-  chat.client.sdk.message.list = async () => ({
-    data: [{
-      id: "answer", type: "assistant", content: [], time: { completed: 1 },
-      snapshot: { start: "before", end: "after", files: ["src/app.ts"] }
-    }],
-    cursor: {}
-  });
+  chat.client.sdk.message.list = async () => reviewMessages();
   chat.client.sdk.session.diff = async () => [{
     file: "src/app.ts", status: "modified", additions: 1, deletions: 1,
     patch: "@@ -1 +1 @@\n-user version\n+agent result\n"
@@ -773,6 +791,36 @@ test("review undo refuses unsaved user changes and leaves them untouched", async
   assert.equal(document.getText(), "user's unsaved edit\n");
   assert.equal(await readFile(filePath, "utf8"), "agent result\n");
   assert.equal(editorEdits.length, 0);
+});
+
+test("review file actions never follow a redirected folder or apply after switching sessions", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "opencode-review-link-"));
+  const workspace = path.join(root, "work");
+  const other = path.join(root, "other");
+  await Promise.all([mkdir(workspace), mkdir(other)]);
+  await symlink(other, path.join(workspace, "src"), "junction");
+  await writeFile(path.join(other, "app.ts"), "new\n");
+  const { provider, vscode, dispose, setChoice, workspaceEdits } = setup(workspace);
+  t.after(async () => { dispose(); await rm(root, { recursive: true, force: true }); });
+  setChoice("Undo changes");
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session, { ...session, id: "second" }], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  chat.client.sdk.session.get = async () => ({});
+  chat.client.sdk.message.list = async () => reviewMessages();
+  chat.client.sdk.session.diff = async () => [{
+    file: "src/app.ts", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+new\n"
+  }];
+  await chat.select(session.id);
+  const request = { type: "undoReviewFile", sessionID: session.id, path: "src/app.ts" };
+  await assert.rejects(chat.handle(request), /cannot be safely resolved/);
+  vscode.window.showWarningMessage = async () => {
+    await chat.select("second");
+    return "Undo changes";
+  };
+  await assert.rejects(chat.handle(request), /conversation changed/);
+  assert.equal(workspaceEdits.length, 0);
+  assert.equal(await readFile(path.join(other, "app.ts"), "utf8"), "new\n");
 });
 
 test("a service without agent selection still loads models and conversations", async t => {
