@@ -27,13 +27,30 @@ class Element {
   click() { if (!this.disabled) this.listeners.click?.(); }
   addEventListener(type, fn) { this.listeners[type] = fn; }
   append(...nodes) {
-    for (const node of nodes) node.parentNode = this;
-    this.children.push(...nodes);
+    for (const node of nodes) {
+      if (node.parentNode) node.parentNode.removeChild(node);
+      node.parentNode = this;
+      this.children.push(node);
+    }
   }
   add(node) { this.append(node); }
   replaceChildren(...nodes) {
+    for (const child of this.children) child.parentNode = null;
     this.children = [];
     this.append(...nodes.flatMap(node => node.fragment ? node.children : [node]));
+  }
+  insertBefore(node, reference) {
+    if (node.parentNode) node.parentNode.removeChild(node);
+    const index = reference === null ? this.children.length : this.children.indexOf(reference);
+    node.parentNode = this;
+    this.children.splice(index < 0 ? this.children.length : index, 0, node);
+    return node;
+  }
+  removeChild(node) {
+    const index = this.children.indexOf(node);
+    if (index >= 0) this.children.splice(index, 1);
+    node.parentNode = null;
+    return node;
   }
   querySelector() { return this.children[1]; }
   requestSubmit() { this.listeners.submit({ preventDefault() {} }); }
@@ -381,7 +398,7 @@ test("composer modes share the header selection and wait for confirmation", () =
   receive({ type: "agentChanged" });
   assert.equal(elements["agent-name"].textContent, "Plan");
   assert.equal(elements["mode-plan"].getAttribute("aria-pressed"), "true");
-  assert.equal(elements["agent-list"].children[1].getAttribute("aria-selected"), "true");
+  assert.equal(elements["agent-list"].children[1].getAttribute("aria-pressed"), "true");
   assert.equal(elements["agent-picker"].getAttribute("aria-disabled"), "false");
 });
 

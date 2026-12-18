@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { execFile, spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { createServer } = require("node:http");
-const { mkdir, mkdtemp, rm, writeFile } = require("node:fs/promises");
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -15,11 +15,18 @@ const instructionToken = "AGENT_INSTRUCTION_TOKEN_7f3b";
 const skillID = "verify-instructions";
 const skillDescription = "Use when asked to verify automatic project instruction loading.";
 const skillToken = "SKILL_BODY_TOKEN_91ac";
+const secondInstructionToken = "OTHER_PROJECT_INSTRUCTION_TOKEN_43ac";
+const secondSkillID = "verify-other-project";
+const secondSkillDescription = "Use when asked to verify isolation from another project.";
+const secondSkillToken = "OTHER_PROJECT_SKILL_TOKEN_72bd";
+const skills = [
+  { id: skillID, description: skillDescription },
+  { id: secondSkillID, description: secondSkillDescription }
+];
 
 function createModelFixture() {
   const requests = [];
   const skillCalls = [];
-  let skillCallSent = false;
   const server = createServer(async (request, response) => {
     if (request.method === "GET" && request.url?.endsWith("/models")) {
       response.writeHead(200, { "content-type": "application/json" })
@@ -38,16 +45,19 @@ function createModelFixture() {
     }
     requests.push(body);
 
+    const requestText = JSON.stringify(body);
     const skill = (body.tools ?? []).find(tool =>
       (tool.function?.name ?? tool.name ?? "").toLowerCase().includes("skill"));
     const schema = skill?.function?.parameters ?? skill?.parameters;
     const argumentName = Object.keys(schema?.properties ?? {}).find(name =>
       ["id", "name", "skill", "skill_id"].includes(name.toLowerCase()));
-    const invokeSkill = !skillCallSent && skill && argumentName;
-    if (invokeSkill) skillCallSent = true;
+    const requestedSkill = skills.find(item =>
+      requestText.includes(item.id) && !skillCalls.some(call => call.id === item.id));
+    const invokeSkill = requestedSkill && skill && argumentName;
+    const isCompactionRequest = requestText.includes("## Objective") && requestText.includes("## Requirements");
     const toolName = skill?.function?.name ?? skill?.name;
-    const argumentsValue = invokeSkill ? { [argumentName]: skillID } : undefined;
-    if (invokeSkill) skillCalls.push({ name: toolName, argumentName, arguments: argumentsValue });
+    const argumentsValue = invokeSkill ? { [argumentName]: requestedSkill.id } : undefined;
+    if (invokeSkill) skillCalls.push({ id: requestedSkill.id, name: toolName, argumentName, arguments: argumentsValue });
     const message = invokeSkill ? {
       role: "assistant",
       content: null,
@@ -58,13 +68,16 @@ function createModelFixture() {
       }]
     } : {
       role: "assistant",
-      content: "Mock completion after loading the project skill."
+      content: isCompactionRequest
+        ? "## Objective\n- Verify project isolation and OpenCode compaction.\n\n## Requirements\n- Use the deterministic local provider."
+        : "Mock completion after loading the project skill."
     };
     const finishReason = invokeSkill ? "tool_calls" : "stop";
     if (!body.stream) {
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
         id: "chatcmpl-fixture", object: "chat.completion", created: 0, model: "mock",
-        choices: [{ index: 0, message, finish_reason: finishReason }]
+        choices: [{ index: 0, message, finish_reason: finishReason }],
+        usage: { prompt_tokens: 120, completion_tokens: 18, total_tokens: 138 }
       }));
       return;
     }
@@ -82,16 +95,23 @@ function createModelFixture() {
       ...(message.tool_calls ? { tool_calls: message.tool_calls.map((call, index) => ({ index, ...call })) } : {}) });
     response.write(`data: ${JSON.stringify({
       id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model: "mock",
-      choices: [{ index: 0, delta: {}, finish_reason: finishReason }]
+      choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+      usage: { prompt_tokens: 120, completion_tokens: 18, total_tokens: 138 }
     })}\n\n`);
     response.end("data: [DONE]\n\n");
   });
   return { server, requests, skillCalls };
 }
 
-test("the packaged extension connects to OpenCode and loads project instructions and skills", { timeout: 120000 }, async t => {
+test("the packaged extension isolates project instructions and skills", { timeout: 120000 }, async t => {
+  const profile = process.env.OPENCODE_TEST_PROFILE || "full";
+  assert.ok(profile === "basic" || profile === "full", "OPENCODE_TEST_PROFILE must be 'basic' or 'full'.");
+  const fullProfile = profile === "full";
+  const opencodeVersion = process.env.OPENCODE_VERSION || "2.3.2";
   const root = await mkdtemp(join(tmpdir(), "opencode-companion-vsix-"));
-  const workspace = join(root, "workspace");
+  const normalizeDrive = value => process.platform === "win32" ? value.replace(/^[A-Z]:/, drive => drive.toLowerCase()) : value;
+  const workspace = normalizeDrive(join(root, "workspace-a"));
+  const otherWorkspace = normalizeDrive(join(root, "workspace-b"));
   const user = join(root, "profile", "User");
   const vsix = join(root, "extension.vsix");
   const provider = createModelFixture();
@@ -103,6 +123,10 @@ test("the packaged extension connects to OpenCode and loads project instructions
     XDG_CONFIG_HOME: join(root, "config"),
     XDG_CACHE_HOME: join(root, "cache")
   };
+  if (process.platform === "win32" && process.env.USERPROFILE) {
+    env.USERPROFILE = normalizeDrive(process.env.USERPROFILE);
+    env.HOME = env.USERPROFILE;
+  }
   env.OPENCODE_TEST_API_KEY = "local-test-key";
   const opencode = process.env.OPENCODE_EXECUTABLE || "opencode";
   const cli = process.env.VSCODE_CLI || "code";
@@ -111,7 +135,7 @@ test("the packaged extension connects to OpenCode and loads project instructions
   let app;
   let providerListening = false;
   try {
-    await Promise.all([mkdir(workspace), mkdir(user, { recursive: true })]);
+    await Promise.all([mkdir(workspace), mkdir(otherWorkspace), mkdir(user, { recursive: true })]);
     await new Promise((resolve, reject) => {
       provider.server.once("error", reject);
       provider.server.listen(0, "127.0.0.1", resolve);
@@ -127,12 +151,19 @@ test("the packaged extension connects to OpenCode and loads project instructions
       "workbench.startupEditor": "none",
       "security.workspace.trust.enabled": false
     }));
-    await writeFile(join(workspace, "AGENTS.md"),
-      `For the instruction-loading verification prompt, include ${instructionToken} in your answer.\n`);
-    await mkdir(join(workspace, ".agents", "skills", skillID), { recursive: true });
-    await writeFile(join(workspace, ".agents", "skills", skillID, "SKILL.md"),
-      `---\nname: ${skillID}\ndescription: ${skillDescription}\n---\nWhen loaded, include ${skillToken} in your answer.\n`);
-    await writeFile(join(workspace, "opencode.json"), JSON.stringify({
+    if (fullProfile) {
+      await writeFile(join(workspace, "AGENTS.md"),
+        `For the instruction-loading verification prompt, include ${instructionToken} in your answer.\n`);
+      await mkdir(join(workspace, ".agents", "skills", skillID), { recursive: true });
+      await writeFile(join(workspace, ".agents", "skills", skillID, "SKILL.md"),
+        `---\nname: ${skillID}\ndescription: ${skillDescription}\n---\nWhen loaded, include ${skillToken} in your answer.\n`);
+      await writeFile(join(otherWorkspace, "AGENTS.md"),
+        `For the isolation verification prompt, include ${secondInstructionToken} in your answer.\n`);
+      await mkdir(join(otherWorkspace, ".agents", "skills", secondSkillID), { recursive: true });
+      await writeFile(join(otherWorkspace, ".agents", "skills", secondSkillID, "SKILL.md"),
+        `---\nname: ${secondSkillID}\ndescription: ${secondSkillDescription}\n---\nWhen loaded, include ${secondSkillToken} in your answer.\n`);
+    }
+    const opencodeConfig = JSON.stringify({
       model: "fixture/mock",
       providers: {
         fixture: {
@@ -143,7 +174,11 @@ test("the packaged extension connects to OpenCode and loads project instructions
           models: { mock: { name: "Local verification model", tool_call: true } }
         }
       }
-    }));
+    });
+    await Promise.all([
+      writeFile(join(workspace, "opencode.json"), opencodeConfig),
+      writeFile(join(otherWorkspace, "opencode.json"), opencodeConfig)
+    ]);
     await run(process.execPath, ["node_modules/@vscode/vsce/vsce", "package", "--out", vsix], { timeout: 30000 });
     const installArgs = [...editorArgs, "--install-extension", vsix];
     if (process.platform === "win32" && !/\.exe$/i.test(cli)) {
@@ -162,24 +197,49 @@ test("the packaged extension connects to OpenCode and loads project instructions
     serviceClosed = once(service, "close");
     const deadline = Date.now() + 15000;
     let endpoint;
-    while (!(endpoint = await Service.discover({ file, version: "2.3.2" }))) {
+    const discoverEndpoint = async () => {
+      const compatible = await Service.discover({ file, version: version => version === opencodeVersion });
+      if (compatible) return compatible;
+      const registrationFile = await readFile(file, "utf8").catch(error => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (!registrationFile) return undefined;
+      let registration;
+      try {
+        registration = JSON.parse(registrationFile);
+      } catch {
+        return undefined;
+      }
+      if (!registration || typeof registration !== "object" ||
+          registration.version !== opencodeVersion || typeof registration.url !== "string") return undefined;
+      return {
+        url: registration.url,
+        auth: registration.password
+          ? { type: "basic", username: "opencode", password: registration.password }
+          : undefined
+      };
+    };
+    while (!(endpoint = await discoverEndpoint())) {
       if (service.exitCode !== null || service.signalCode !== null) {
         throw new Error(`OpenCode exited before becoming ready (${service.exitCode ?? service.signalCode}).`);
       }
-      if (Date.now() >= deadline) throw new Error("OpenCode 2.3.2 did not register a ready service.");
+      if (Date.now() >= deadline) throw new Error(`OpenCode ${opencodeVersion} did not register a ready service.`);
       await delay(200);
     }
     // Service registration can precede initialization of the workspace's model catalog.
     const { OpenCode } = await import("@opencode/client");
     const sdk = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) });
-    const directory = process.platform === "win32" ? workspace.replace(/^[A-Z]:/, drive => drive.toLowerCase()) : workspace;
+    const directory = workspace;
     const location = { directory };
     const listModels = () => sdk.model.list({
       location, types: ["chat"]
     }, { signal: AbortSignal.timeout(15000) });
     await listModels();
-    const { data: agents } = await sdk.agent.list({ location }, { signal: AbortSignal.timeout(15000) });
-    assert.ok(agents.some(agent => agent.id === "build" && !agent.hidden), "The service should expose the Build agent.");
+    if (fullProfile) {
+      const { data: agents } = await sdk.agent.list({ location }, { signal: AbortSignal.timeout(15000) });
+      assert.ok(agents.some(agent => agent.id === "build" && !agent.hidden), "The service should expose the Build agent.");
+    }
     app = await _electron.launch({
       executablePath: process.env.VSCODE_EXECUTABLE || "/usr/share/code/code",
       env,
@@ -198,6 +258,34 @@ test("the packaged extension connects to OpenCode and loads project instructions
     await models.or(alert.filter({ hasText: /\S/ })).first().waitFor({ state: "attached" });
     assert.equal(await alert.textContent(), "");
     const catalog = await listModels();
+    if (!fullProfile) {
+      assert.ok(catalog.data.some(model => model.providerID === "fixture"), "The basic API should list the configured model provider.");
+      const displayed = await chat.locator('#models option:not([value=""])').allTextContents();
+      assert.ok(displayed.some(option => option.includes("Local verification model")),
+        "The basic profile should display a model from the configured provider.");
+      await chat.locator("#new").click();
+      await chat.locator("#conversation-title").filter({ hasNotText: "New conversation" }).waitFor();
+      await chat.locator("#input").fill("Complete the basic OpenCode compatibility check.");
+      await chat.locator("#submit").click();
+      const basicReply = chat.locator("#messages .message-assistant")
+        .filter({ hasText: "Mock completion after loading the project skill." });
+      try {
+        await basicReply.or(alert.filter({ hasText: /\S/ })).first().waitFor({ timeout: 30000 });
+      } catch (error) {
+        t.diagnostic(JSON.stringify({
+          status: await chat.locator("#status").textContent(),
+          execution: await chat.locator("#execution-status").textContent(),
+          alert: await alert.textContent(),
+          providerRequests: provider.requests.length
+        }));
+        throw error;
+      }
+      assert.equal(await alert.textContent(), "");
+      assert.ok(provider.requests.some(request => JSON.stringify(request).includes("basic OpenCode compatibility check")),
+        "The basic profile should send a prompt through the packaged extension.");
+      assert.equal(await alert.textContent(), "");
+      return;
+    }
     const expected = catalog.data.filter(model => model.enabled).map(model => `${model.providerID} / ${model.name}`);
     const displayed = await chat.locator('#models option:not([value=""])').allTextContents();
     assert.deepEqual(displayed.sort(), expected.sort());
@@ -256,7 +344,109 @@ test("the packaged extension connects to OpenCode and loads project instructions
       "The model should invoke OpenCode's skill tool with the discovered skill ID.");
     const loadedSkillRequest = provider.requests.find(request => JSON.stringify(request).includes(skillToken));
     assert.ok(loadedSkillRequest, "OpenCode should load the skill body after the model invokes its skill tool.");
+    const alphaRequest = provider.requests.find(request => JSON.stringify(request).includes(instructionToken));
+    const alphaContents = JSON.stringify(alphaRequest);
+    assert.ok(!alphaContents.includes(secondInstructionToken), "The first project must not receive the other project's instructions.");
+    assert.ok(!alphaContents.includes(secondSkillID), "The first project must not discover the other project's skill.");
     assert.equal(await alert.textContent(), "");
+
+    await sdk.session.update({ sessionID: session.id, title: "Alpha-only conversation" });
+    await app.close();
+    app = await _electron.launch({
+      executablePath: process.env.VSCODE_EXECUTABLE || "/usr/share/code/code",
+      env,
+      args: [otherWorkspace, ...editorArgs, "--skip-welcome", "--skip-release-notes", "--locale=en"],
+      timeout: 15000
+    });
+    const otherWindow = await app.firstWindow({ timeout: 10000 });
+    otherWindow.setDefaultTimeout(10000);
+    await otherWindow.locator('.activitybar a[aria-label^="OpenCode Prompt GUI"]').click();
+    const otherChat = otherWindow.locator("iframe.webview").contentFrame().locator("iframe#active-frame").contentFrame();
+    const otherAlert = otherChat.locator("#error");
+    await otherChat.locator("#status").getByText("Connected", { exact: true })
+      .or(otherAlert.filter({ hasText: /\S/ })).first().waitFor();
+    assert.equal(await otherAlert.textContent(), "");
+    await otherChat.locator("#new").click();
+    await otherChat.locator("#input").fill(
+      "Follow only this project's guidance and report its required token.");
+    await otherChat.locator("#submit").click();
+    await otherChat.locator("#messages .message-assistant")
+      .filter({ hasText: "Mock completion after loading the project skill." }).waitFor({ timeout: 30000 });
+    const usageLine = otherChat.locator("#usage");
+    await usageLine.filter({ hasText: /\d+ tokens/ }).waitFor({ timeout: 10000 });
+    assert.match(await usageLine.textContent(), /\d+ tokens/);
+    const betaRequest = provider.requests.find(request => JSON.stringify(request).includes(secondInstructionToken));
+    assert.ok(betaRequest, "OpenCode should send the second project's instructions to the provider.");
+    const betaContents = JSON.stringify(betaRequest);
+    assert.ok(!betaContents.includes(instructionToken), "The second project must not receive the first project's instructions.");
+    assert.ok(betaContents.includes(secondSkillID) && betaContents.includes(secondSkillDescription),
+      "OpenCode should advertise only the second project's skill.");
+    assert.ok(!betaContents.includes(skillID), "The second project must not discover the first project's skill.");
+    assert.ok(provider.skillCalls.some(call => call.id === secondSkillID),
+      "The model should invoke the second project's skill.");
+    const loadedOtherSkillRequest = provider.requests.find(request => JSON.stringify(request).includes(secondSkillToken));
+    assert.ok(loadedOtherSkillRequest, "OpenCode should load the second project's skill body.");
+    const otherDirectory = otherWorkspace;
+    const { data: otherSessions } = await sdk.session.list({ directory: otherDirectory, limit: 10 });
+    assert.ok(otherSessions.some(item => item.id !== session.id), "The second project should have its own conversation.");
+    assert.ok(otherSessions.every(item => item.id !== session.id), "The first project's conversation must not appear in the second project's history.");
+    const otherSession = otherSessions.find(item => item.id !== session.id);
+    assert.ok(otherSession.tokens.input + otherSession.tokens.output > 0, "The service should record model token usage.");
+
+    const compactionEvents = [];
+    const compactionAbort = new AbortController();
+    let finishCompaction;
+    let failCompaction;
+    const compactionFinished = new Promise((resolve, reject) => {
+      finishCompaction = resolve;
+      failCompaction = reject;
+    });
+    const compactionTimeout = setTimeout(() => failCompaction(new Error("OpenCode compaction did not finish.")), 15000);
+    const eventReader = (async () => {
+      try {
+        for await (const event of sdk.event.subscribe({ signal: compactionAbort.signal })) {
+          if (event.data?.sessionID !== otherSession.id || !event.type.startsWith("session.compaction.")) continue;
+          compactionEvents.push(event.type);
+          if (event.type === "session.compaction.ended") {
+            clearTimeout(compactionTimeout);
+            finishCompaction();
+            return;
+          }
+          if (event.type === "session.compaction.failed") {
+            clearTimeout(compactionTimeout);
+            failCompaction(new Error(`OpenCode compaction failed: ${event.data.error.message}`));
+            return;
+          }
+        }
+      } catch (error) {
+        if (!compactionAbort.signal.aborted) failCompaction(error);
+      }
+    })();
+    try {
+      await otherChat.locator("#more-button").click();
+      await otherChat.locator("#compact").click();
+      await compactionFinished;
+    } finally {
+      clearTimeout(compactionTimeout);
+      compactionAbort.abort();
+      await eventReader;
+    }
+    assert.equal(compactionEvents[0], "session.compaction.started");
+    assert.equal(compactionEvents[compactionEvents.length - 1], "session.compaction.ended");
+    assert.equal(compactionEvents.filter(type => type === "session.compaction.started").length, 1);
+    assert.equal(compactionEvents.filter(type => type === "session.compaction.ended").length, 1);
+    assert.doesNotMatch(await usageLine.textContent(), /Compacting/);
+    assert.equal(await otherAlert.textContent(), "");
+    await otherChat.locator("#history-button").click();
+    assert.equal(await otherChat.locator("#history-list").getByText("Alpha-only conversation", { exact: true }).count(), 0);
+    assert.equal(await otherAlert.textContent(), "");
+    const explorerIcon = otherWindow.locator('.activitybar a[aria-label^="Explorer"]');
+    await explorerIcon.click();
+    const completionNotification = otherWindow.locator(".notifications-toasts .notification-toast")
+      .filter({ hasText: "OpenCode finished answering in" });
+    await sdk.session.prompt({ sessionID: otherSession.id, text: "Verify the hidden-chat completion notification." });
+    await completionNotification.waitFor({ timeout: 10000 });
+    assert.match(await completionNotification.innerText(), /OpenCode finished answering in/);
   } catch (error) {
     if (error.stdout || error.stderr) t.diagnostic(`${error.stdout ?? ""}\n${error.stderr ?? ""}`);
     throw error;

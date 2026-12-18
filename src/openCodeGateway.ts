@@ -1,5 +1,55 @@
 import type { OpenCodeClient, ModelRef, SessionPromptInput } from "@opencode/client";
+import { readFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
+
+type LegacyServiceRegistration = {
+  version: string;
+  url: string;
+  pid: number;
+  password?: string;
+};
+
+function isLegacyServiceRegistration(value: unknown): value is LegacyServiceRegistration {
+  return typeof value === "object" && value !== null && !Array.isArray(value) &&
+    "version" in value && typeof value.version === "string" &&
+    "url" in value && typeof value.url === "string" &&
+  "pid" in value && typeof value.pid === "number" && Number.isSafeInteger(value.pid) && value.pid > 0 &&
+    (!("password" in value) || typeof value.password === "string");
+}
+
+async function discoverLegacyEndpoint(file: string) {
+  const contents = await readFile(file, "utf8").catch(error => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!contents) return undefined;
+  let registration: unknown;
+  try {
+    registration = JSON.parse(contents);
+  } catch {
+    return undefined;
+  }
+  if (!isLegacyServiceRegistration(registration) || !supportsOpenCodeVersion(registration.version)) return undefined;
+  let url: URL;
+  try {
+    url = new URL(registration.url);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+  try {
+    process.kill(registration.pid, 0);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return undefined;
+    if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error;
+  }
+  return {
+    url: registration.url,
+    auth: registration.password
+      ? { type: "basic" as const, username: "opencode", password: registration.password }
+      : undefined
+  };
+}
 
 export function supportsOpenCodeVersion(version: string): boolean {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
@@ -11,10 +61,11 @@ export class OpenCodeGateway {
   constructor(private readonly sdk: OpenCodeClient, private readonly directory: string) {}
 
   static async discover(directory: string): Promise<OpenCodeGateway | undefined> {
-    const [{ OpenCode }, { Service }] = await Promise.all([
+    const [{ OpenCode }, { Service, fallback }] = await Promise.all([
       import("@opencode/client"), import("@opencode/client/service")
     ]);
-    const endpoint = await Service.discover({ version: supportsOpenCodeVersion });
+    const endpoint = await Service.discover({ version: supportsOpenCodeVersion }) ??
+      await discoverLegacyEndpoint(fallback());
     if (endpoint) return new OpenCodeGateway(OpenCode.make({
       baseUrl: endpoint.url, headers: Service.headers(endpoint)
     }), directory);

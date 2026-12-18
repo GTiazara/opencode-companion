@@ -376,6 +376,38 @@ test("switching folders ignores the previous folder's in-flight history", async 
   ]);
 });
 
+test("the newest transcript refresh wins when responses settle out of order", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const { listMessages } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  const previousUpdates = posted.filter(message => message.type === "messages").length;
+  const pending = [];
+  listMessages.mock.mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+
+  const olderRefresh = chat.select(session.id);
+  await settle();
+  const newerRefresh = chat.select(session.id);
+  await settle();
+  assert.equal(pending.length, 2);
+
+  const prompt = { id: "prompt", type: "user", text: "Question" };
+  const response = (text) => ({
+    id: "response", type: "assistant", time: { created: 1, completed: 2 },
+    content: [{ type: "text", text }]
+  });
+  pending[1]({ data: [prompt, response("Latest answer")], cursor: {} });
+  await newerRefresh;
+  pending[0]({ data: [prompt, response("Stale answer")], cursor: {} });
+  await olderRefresh;
+
+  const updates = posted.filter(message => message.type === "messages").slice(previousUpdates);
+  assert.equal(updates.length, 1);
+  assert.deepEqual(updates[0].messages.map(message => message.id), ["prompt", "response"]);
+  assert.equal(updates[0].messages[1].parts[0].text, "Latest answer");
+});
+
 test("a restored conversation can stop a running turn and reports a declined interruption", async t => {
   const { provider, posted, dispose } = setup();
   t.after(dispose);
