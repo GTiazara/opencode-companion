@@ -29,7 +29,7 @@ function setup(workspacePath = "/workspace") {
     } },
     Uri: {
       joinPath: (...parts) => parts.join("/"),
-      file: fsPath => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }),
+      file: fsPath => ({ scheme: "file", fsPath, toString: () => pathToFileURL(fsPath).toString() }),
       parse: value => {
         const parsed = new URL(value);
         if (parsed.protocol !== "file:") return { scheme: parsed.protocol.slice(0, -1), fsPath: "", toString: () => value };
@@ -678,7 +678,7 @@ test("active selections and workspace mentions are sent as OpenCode file context
   await chat.handle({ type: "attachWorkspaceFile", sessionID: session.id, path: "src/app.ts" });
   const fileID = posted.findLast(message => message.type === "attachmentAdded").id;
   await chat.handle({ type: "send", text: "Read @src/app.ts", attachmentIDs: [fileID] });
-  assert.equal(prompts[1].files[0].uri, "file:///workspace/src/app.ts");
+  assert.equal(prompts[1].files[0].uri, pathToFileURL(path.resolve("/workspace", "src", "app.ts")).toString());
   assert.deepEqual(prompts[1].files[0].mention, {
     start: 5, end: 16, text: "@src/app.ts"
   });

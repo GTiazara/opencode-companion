@@ -1,5 +1,5 @@
 {
-  "OpenCode service not found or incompatible. Install stable OpenCode 2.0.0 or newer, run 'opencode service start', then reopen the chat.": "Service OpenCode introuvable ou incompatible. Installez OpenCode 2.0.0 ou supérieur (version stable), lancez « opencode service start », puis rouvrez le chat.",
+  "OpenCode service not found or incompatible. Install stable OpenCode CLI 2.0.0 or newer (for example 'npm install -g @opencode/cli', or see https://opencode.ai/docs/#cli), run 'opencode service start', then reopen the chat.": "Service OpenCode introuvable ou incompatible. Installez la CLI OpenCode 2.0.0 ou supérieure (version stable), par exemple avec « npm install -g @opencode/cli » ou en suivant https://opencode.ai/docs/#cli, lancez « opencode service start », puis rouvrez le chat.",
   "OpenCode connection is unavailable.": "Connexion OpenCode non disponible.",
   "Untitled conversation": "Conversation sans titre",
   "Unknown conversation in this folder.": "Conversation inconnue dans ce dossier.",

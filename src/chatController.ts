@@ -151,7 +151,7 @@ export class Chat {
 
   private async connect(): Promise<void> {
     const gateway = await OpenCodeGateway.discover(this.directory);
-    if (!gateway) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode 2.0.0 or newer, run 'opencode service start', then reopen the chat."));
+    if (!gateway) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode CLI 2.0.0 or newer (for example 'npm install -g @opencode/cli', or see https://opencode.ai/docs/#cli), run 'opencode service start', then reopen the chat."));
     this.client = gateway;
   }
 
