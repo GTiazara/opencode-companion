@@ -46,6 +46,37 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     refreshShort: vscode.l10n.t("Refresh"),
     responseChanges: vscode.l10n.t("Changed files"),
     noResponseChanges: vscode.l10n.t("No changed files for this response."),
+    reviewChanges: vscode.l10n.t("Review conversation changes"),
+    openAllChanges: vscode.l10n.t("Open all complete diffs"),
+    quickReviewOne: vscode.l10n.t("1 file changed"),
+    quickReviewMany: vscode.l10n.t("{0} files changed", "{0}"),
+    quickReviewKeepAll: vscode.l10n.t("Keep all"),
+    quickReviewAllReviewed: vscode.l10n.t("All reviewed"),
+    quickReviewKeepAllDetail: vscode.l10n.t("Mark all files and blocks as reviewed"),
+    quickReviewOpen: vscode.l10n.t("Open diffs"),
+    quickReviewExpand: vscode.l10n.t("Expand changed files"),
+    quickReviewCollapse: vscode.l10n.t("Collapse changed files"),
+    loadingChanges: vscode.l10n.t("Loading changes..."),
+    noConversationChanges: vscode.l10n.t("No changes in this conversation."),
+    added: vscode.l10n.t("Added"),
+    modified: vscode.l10n.t("Modified"),
+    deleted: vscode.l10n.t("Deleted"),
+    openFileDiff: vscode.l10n.t("Open file diff"),
+    incompleteDiff: vscode.l10n.t("The full diff is unavailable."),
+    noTextDiff: vscode.l10n.t("No text diff is available."),
+    blockSummary: vscode.l10n.t("Line {0} (+{1} / −{2})", "{0}", "{1}", "{2}"),
+    keep: vscode.l10n.t("Keep"),
+    reviewed: vscode.l10n.t("Reviewed"),
+    markFileReviewed: vscode.l10n.t("Mark file as reviewed: {0}", "{0}"),
+    markFileUnreviewed: vscode.l10n.t("Mark file as not reviewed: {0}", "{0}"),
+    markBlockReviewed: vscode.l10n.t("Mark block as reviewed: {0}, {1}", "{0}", "{1}"),
+    markBlockUnreviewed: vscode.l10n.t("Mark block as not reviewed: {0}, {1}", "{0}", "{1}"),
+    undoFileChanges: vscode.l10n.t("Undo file changes"),
+    undoFileChangesFor: vscode.l10n.t("Undo file changes: {0}", "{0}"),
+    restoreFileChanges: vscode.l10n.t("Restore file changes"),
+    restoreFileChangesFor: vscode.l10n.t("Restore file changes: {0}", "{0}"),
+    undoBlockChanges: vscode.l10n.t("Undo block changes"),
+    undoBlockChangesFor: vscode.l10n.t("Undo block changes: {0}, {1}", "{0}", "{1}"),
     undoChanges: vscode.l10n.t("Undo last turn's changes"),
     restoreChanges: vscode.l10n.t("Restore last turn's changes"),
     deleteConversation: vscode.l10n.t("Delete selected conversation"),
@@ -152,6 +183,11 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></template>
     <button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
     <button id="refresh" type="button" class="icon-button" title="${escapeHtml(text.refresh)}" aria-label="${escapeHtml(text.refreshShort)}">&#x21bb;</button>
+    <details id="review-menu" class="popover" name="chat-menu">
+    <summary id="review-button" class="icon-button" title="${escapeHtml(text.reviewChanges)}" aria-label="${escapeHtml(text.reviewChanges)}">&#x25A4;</summary>
+    <div class="popover-menu review-list" role="group" aria-label="${escapeHtml(text.reviewChanges)}">
+    <button id="open-review-all" class="menu-item" type="button" disabled>${escapeHtml(text.openAllChanges)}</button>
+    <div id="review-files"></div></div></details>
     <details id="more-menu" class="popover" name="chat-menu"><summary id="more-button" class="icon-button" title="${escapeHtml(text.more)}" aria-label="${escapeHtml(text.more)}">&#x22ef;</summary>
     <div class="popover-menu">
     <button id="rename" class="menu-item" disabled>${escapeHtml(text.rename)}</button>
@@ -174,6 +210,16 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <section id="inbox" class="inbox" aria-label="${escapeHtml(text.queuedMessages)}" hidden></section>
     <div id="welcome" class="welcome"><div class="welcome-icon" aria-hidden="true">&lt;/&gt;</div><strong>${escapeHtml(text.welcome)}</strong>
     <p>${escapeHtml(text.welcomeDetail)}</p></div>
+    <section id="quick-review" class="quick-review" aria-label="${escapeHtml(text.responseChanges)}" hidden>
+    <div class="quick-review-header">
+    <button id="quick-review-toggle" class="quick-review-toggle" type="button" aria-expanded="true">
+    <span class="quick-review-chevron" aria-hidden="true">&#x25BE;</span>
+    <span id="quick-review-summary"></span>
+    <span id="quick-review-totals" class="quick-review-totals"></span></button>
+    <button id="quick-review-keep" class="quick-review-action quick-review-primary" type="button" title="${escapeHtml(text.quickReviewKeepAllDetail)}" aria-label="${escapeHtml(text.quickReviewKeepAllDetail)}">${escapeHtml(text.quickReviewKeepAll)}</button>
+    <button id="quick-review-open" class="quick-review-action" type="button" title="${escapeHtml(text.openAllChanges)}" aria-label="${escapeHtml(text.quickReviewOpen)}">${escapeHtml(text.quickReviewOpen)}</button>
+    </div>
+    <div id="quick-review-files" class="quick-review-files" role="list"></div></section>
     <form id="form">
     <div class="composer-context">
     <details id="context-menu" class="popover" name="chat-menu"><summary id="attach-button" class="icon-button" title="${escapeHtml(text.addContext)}" aria-label="${escapeHtml(text.addContext)}">&#xFF0B;</summary>

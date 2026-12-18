@@ -12,6 +12,13 @@ export type Execution = {
 type Session = { sessionID: string };
 export type Agent = { name: string; label: string; description?: string };
 export type ChangedFile = { path: string; additions: number; deletions: number; textDiff: boolean };
+export type ReviewFile = ChangedFile & {
+  status: "added" | "modified" | "deleted";
+  complete: boolean;
+  reviewed: boolean;
+  restoreAvailable: boolean;
+  blocks: { id: string; line: number; additions: number; deletions: number; reviewed: boolean }[];
+};
 
 export type Incoming =
   | { type: "ready"; sessionID?: string }
@@ -24,6 +31,14 @@ export type Incoming =
   | ({ type: "agent"; agentName: string } & Session)
   | { type: "send"; text: string; attachmentIDs: string[]; sessionID?: string; delivery?: "queue" | "steer" }
   | { type: "searchCommands"; query: string }
+  | ({ type: "loadReview"; background?: boolean } & Session)
+  | ({ type: "reviewDecision"; path: string; target: "file" | "block"; id: string; reviewed: boolean } & Session)
+  | ({ type: "reviewAll"; reviewed: boolean } & Session)
+  | ({ type: "undoReviewFile"; path: string } & Session)
+  | ({ type: "undoReviewBlock"; path: string; blockID: string } & Session)
+  | ({ type: "restoreReviewFile"; path: string } & Session)
+  | ({ type: "openReview" } & Session)
+  | ({ type: "openReviewFile"; path: string } & Session)
   | ({ type: "cancelInbox"; inboxID: string } & Session)
   | { type: "copy"; text: string }
   | { type: "openLink"; url: string }
@@ -61,6 +76,9 @@ export type Outgoing =
   | ({ type: "messages"; messages: ChatMessage[]; retryID?: string; changeIDs?: string[];
       turnChange?: { messageID: string; action: "undo" | "restore" } } & Session)
   | ({ type: "responseChanges"; messageID: string; files: ChangedFile[] } & Session)
+  | ({ type: "conversationChanges"; files: ReviewFile[] } & Session)
+  | ({ type: "reviewActionFinished" } & Session)
+  | ({ type: "reviewLoadFailed"; message: string } & Session)
   | ({ type: "turnChangeFinished" } & Session)
   | ({ type: "activity"; id: string; part: Part; append?: boolean } & Session)
   | ({ type: "execution"; execution?: Execution; stopping: boolean; canStop: boolean } & Session)

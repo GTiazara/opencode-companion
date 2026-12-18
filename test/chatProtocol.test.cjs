@@ -25,6 +25,21 @@ test("commands require the fields of their own variant", () => {
   assert.equal(isIncoming({ type: "editMessage", sessionID: "s1" }), false);
   assert.ok(isIncoming({ type: "searchSessions", query: "bug" }));
   assert.equal(isIncoming({ type: "archive" }), false);
+  assert.ok(isIncoming({ type: "loadReview", sessionID: "s1" }));
+  assert.ok(isIncoming({ type: "loadReview", sessionID: "s1", background: true }));
+  assert.equal(isIncoming({ type: "loadReview", sessionID: "s1", background: "yes" }), false);
+  assert.equal(isIncoming({ type: "loadReview" }), false);
+  assert.ok(isIncoming({ type: "reviewAll", sessionID: "s1", reviewed: true }));
+  assert.equal(isIncoming({ type: "reviewAll", sessionID: "s1", reviewed: "yes" }), false);
+  assert.ok(isIncoming({ type: "reviewDecision", sessionID: "s1", path: "src/app.ts",
+    target: "block", id: "block-1", reviewed: true }));
+  assert.equal(isIncoming({ type: "reviewDecision", sessionID: "s1", path: "src/app.ts",
+    target: "hunk", id: "block-1", reviewed: true }), false);
+  assert.ok(isIncoming({ type: "undoReviewFile", sessionID: "s1", path: "src/app.ts" }));
+  assert.ok(isIncoming({ type: "undoReviewBlock", sessionID: "s1", path: "src/app.ts", blockID: "block-1" }));
+  assert.equal(isIncoming({ type: "undoReviewBlock", sessionID: "s1", path: "src/app.ts" }), false);
+  assert.ok(isIncoming({ type: "restoreReviewFile", sessionID: "s1", path: "src/app.ts" }));
+  assert.equal(isIncoming({ type: "restoreReviewFile", sessionID: "s1" }), false);
   assert.equal(isIncoming({ type: "constructor" }), false);
 });
 
@@ -44,4 +59,22 @@ test("snapshots and stream updates validate their nested data", () => {
   assert.equal(isOutgoing({ ...usage, tokens: 1.5 }), false);
   assert.equal(isOutgoing({ ...usage, cost: -1 }), false);
   assert.equal(isOutgoing({ type: "sessions", sessions: [], truncated: false, query: 3 }), false);
+  const reviewFile = {
+    path: "src/app.ts", status: "modified", additions: 2, deletions: 1, textDiff: true,
+    complete: true, reviewed: false, restoreAvailable: false, blocks: []
+  };
+  assert.ok(isOutgoing({ type: "conversationChanges", sessionID: "s1", files: [reviewFile] }));
+  assert.ok(isOutgoing({ type: "conversationChanges", sessionID: "s1", files: [{
+    ...reviewFile, blocks: [{ id: "block-1", line: 1, additions: 1, deletions: 1, reviewed: true }]
+  }] }));
+  assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1", files: [{
+    ...reviewFile, blocks: [{ id: "block-1", line: 0, additions: 1, deletions: 1, reviewed: true }]
+  }] }), false);
+  assert.ok(isOutgoing({ type: "reviewActionFinished", sessionID: "s1" }));
+  assert.ok(isOutgoing({ type: "reviewLoadFailed", sessionID: "s1", message: "Unavailable" }));
+  assert.equal(isOutgoing({ type: "reviewLoadFailed", sessionID: "s1" }), false);
+  assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1",
+    files: [{ ...reviewFile, status: "unknown" }] }), false);
+  assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1",
+    files: [{ ...reviewFile, restoreAvailable: undefined }] }), false);
 });

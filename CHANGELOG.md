@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0
+
+- Review complete before/after diffs and a cumulative file tree for the whole conversation, with status and added/removed line counts.
+- Show a compact changed-files quick view above the composer with total and per-file +/− counts, background loading, keep-all, open-diff, undo/restore and reviewed toggles.
+- Open the review in the editor's native multi-file diff, with a per-file fallback.
+- Keep or undo a file or block, and keep review decisions per workspace and conversation; Ctrl+Z reverses text edits, while Restore reinstates created or deleted files.
+- Protect local work: refuse undo or restore when the targeted content changed since the agent wrote it, including unsaved editor contents.
+- Keep the chat usable when OpenCode lacks the diff API or returns incomplete or non-text patches, and cap the diff context so large changes are not duplicated.
+
 ## 0.9.1
 
 - Improve keyboard focus visibility and accessible names across chat controls.

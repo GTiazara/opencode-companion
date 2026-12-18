@@ -9,6 +9,15 @@ type LegacyServiceRegistration = {
   password?: string;
 };
 
+// Larger values can overflow Git's hunk merging and duplicate entire files in OpenCode's patch.
+const fullDiffContext = 1_000_000;
+
+export function isMissingApi(error: unknown, ...otherStatuses: number[]): boolean {
+  return error instanceof Error && error.name === "ClientError" && !!error.cause &&
+    typeof error.cause === "object" && "status" in error.cause && typeof error.cause.status === "number" &&
+    (error.cause.status === 404 || otherStatuses.includes(error.cause.status));
+}
+
 function isLegacyServiceRegistration(value: unknown): value is LegacyServiceRegistration {
   return typeof value === "object" && value !== null && !Array.isArray(value) &&
     "version" in value && typeof value.version === "string" &&
@@ -104,7 +113,19 @@ export class OpenCodeGateway {
     } while (cursor);
   }
 
-  sessionDiff(sessionID: string, from: string, to: string) { return this.sdk.session.diff({ sessionID, from, to }); }
+  async sessionDiff(sessionID: string, from: string, to: string) {
+    try {
+      return await this.sdk.session.diff({ sessionID, from, to, context: fullDiffContext });
+    } catch (error) {
+      // On the diff route the SDK decodes JSON 404s as NotFoundError, and plain 404s without a status.
+      if (isMissingApi(error, 405, 501) || (error instanceof Error && (error.name === "NotFoundError" ||
+          (error.name === "ClientError" && "reason" in error && error.reason === "UnsupportedContentType")))) {
+        console.warn("OpenCode Prompt GUI: file diffs unavailable.", error);
+        return null;
+      }
+      throw error;
+    }
+  }
   getSession(sessionID: string) { return this.sdk.session.get({ sessionID }); }
   stageRevert(sessionID: string, messageID: string) { return this.sdk.session.revert.stage({ sessionID, messageID, files: true }); }
   restoreRevert(sessionID: string) { return this.sdk.session.revert.clear({ sessionID }); }
@@ -113,8 +134,7 @@ export class OpenCodeGateway {
     try {
       return await this.sdk.session.active();
     } catch (error) {
-      if (error instanceof Error && error.name === "ClientError" && error.cause &&
-          typeof error.cause === "object" && "status" in error.cause && error.cause.status === 404) {
+      if (isMissingApi(error)) {
         console.warn("OpenCode Prompt GUI: active session lookup not supported.");
         return null;
       }

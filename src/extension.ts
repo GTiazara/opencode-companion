@@ -14,7 +14,10 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
   private renderVersion = 0;
   private readonly folderListener: vscode.Disposable;
 
-  constructor(private readonly extensionUri: vscode.Uri, private readonly diff: ChangeDiff, private readonly checkForUpdate: () => void) {
+  constructor(
+    private readonly extensionUri: vscode.Uri, private readonly diff: ChangeDiff, private readonly reviewStorage: vscode.Memento,
+    private readonly checkForUpdate: () => void
+  ) {
     this.folderListener = vscode.workspace.onDidChangeWorkspaceFolders(() => {
       if (this.view) this.rendering = this.render(this.view);
     });
@@ -97,7 +100,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
       return;
     }
     const webview = view.webview;
-    this.chat = new Chat(webview, folder.uri.fsPath, this.diff, view);
+    this.chat = new Chat(webview, folder.uri.fsPath, this.diff, view, this.reviewStorage);
     webview.html = renderChatWebview(webview, this.extensionUri);
   }
 }
@@ -106,7 +109,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const diff = new ChangeDiff();
   const abort = new AbortController();
   let nextCheck = 0;
-  const provider = new ChatViewProvider(context.extensionUri, diff, () => {
+  const provider = new ChatViewProvider(context.extensionUri, diff, context.globalState, () => {
     const extension = context.extension;
     if (!extension || context.extensionMode !== vscode.ExtensionMode.Production || Date.now() < nextCheck) return;
     nextCheck = Date.now() + 60 * 60 * 1000;

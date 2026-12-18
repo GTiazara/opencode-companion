@@ -25,6 +25,22 @@
   const stop = document.getElementById("stop");
   const retry = document.getElementById("retry");
   const turnChangeButton = document.getElementById("turn-change");
+  const reviewMenu = document.getElementById("review-menu");
+  const reviewButton = document.getElementById("review-button");
+  const reviewFilesContainer = document.getElementById("review-files");
+  const openReviewAllButton = document.getElementById("open-review-all");
+  const quickReview = document.getElementById("quick-review");
+  const quickReviewToggleButton = document.getElementById("quick-review-toggle");
+  const quickReviewSummary = document.getElementById("quick-review-summary");
+  const quickReviewTotals = document.getElementById("quick-review-totals");
+  const quickReviewList = document.getElementById("quick-review-files");
+  const quickReviewKeepButton = document.getElementById("quick-review-keep");
+  const quickReviewOpenButton = document.getElementById("quick-review-open");
+  const reviewButtons = new Set();
+  const reviewEditButtons = new Set();
+  const quickReviewButtons = new Set();
+  const quickReviewEditButtons = new Set();
+  const expandedReviewFolders = new Set();
   const jump = document.getElementById("jump");
   const copyStatus = document.getElementById("copy-status");
   const attachmentsContainer = document.getElementById("attachments");
@@ -94,6 +110,12 @@
   let turnChange;
   let changingTurn = false;
   let changeIDs = new Set();
+  let reviewFiles = [];
+  let reviewLoaded = false;
+  let reviewLoading = false;
+  let reviewError = "";
+  let reviewActionPending = false;
+  let quickReviewExpanded = true;
   const loadedChanges = new Set();
   let followLatest = true;
 
@@ -101,6 +123,41 @@
     jump.hidden = followLatest || messages.hidden;
     messages.scrollTop = followLatest ? messages.scrollHeight : top;
   }
+  reviewButton.addEventListener("click", event => {
+    if (!selected || isBusy()) event.preventDefault();
+  });
+  function requestReview(background) {
+    if (!selected || reviewLoading || reviewLoaded) return;
+    reviewLoading = true;
+    reviewError = "";
+    renderReviewFiles();
+    renderQuickReview();
+    syncControls();
+    send({ type: "loadReview", sessionID: selected, ...(background ? { background: true } : {}) });
+  }
+  reviewMenu.addEventListener("toggle", () => {
+    if (!reviewMenu.open || !selected || reviewLoading || reviewLoaded) return;
+    requestReview(false);
+  });
+  openReviewAllButton.addEventListener("click", () => {
+    if (!selected || openReviewAllButton.disabled) return;
+    reviewMenu.open = false;
+    send({ type: "openReview", sessionID: selected });
+  });
+  quickReviewToggleButton.addEventListener("click", () => {
+    quickReviewExpanded = !quickReviewExpanded;
+    renderQuickReview();
+  });
+  quickReviewKeepButton.addEventListener("click", () => {
+    if (!selected || quickReviewKeepButton.disabled || reviewActionPending) return;
+    reviewActionPending = true;
+    syncControls();
+    send({ type: "reviewAll", sessionID: selected, reviewed: true });
+  });
+  quickReviewOpenButton.addEventListener("click", () => {
+    if (!selected || quickReviewOpenButton.disabled || reviewActionPending) return;
+    send({ type: "openReview", sessionID: selected });
+  });
 
   messages.addEventListener("scroll", () => {
     followLatest = messages.scrollHeight - messages.clientHeight - messages.scrollTop <= 24;
@@ -163,6 +220,16 @@
     compactButton.disabled = changeLocked;
     archiveButton.disabled = changeLocked;
     exportButton.disabled = busy || !selected;
+    reviewButton.setAttribute("aria-disabled", String(busy || !selected));
+    reviewButton.tabIndex = busy || !selected ? -1 : 0;
+    openReviewAllButton.disabled = busy || reviewActionPending || !reviewFiles.some(file => file.textDiff && file.complete);
+    quickReviewKeepButton.disabled = busy || reviewActionPending || !selected || !reviewFiles.length ||
+      reviewFiles.every(file => file.reviewed && file.blocks.every(block => block.reviewed));
+    quickReviewOpenButton.disabled = busy || reviewActionPending || !reviewFiles.some(file => file.textDiff && file.complete);
+    for (const button of reviewButtons) button.disabled = busy || reviewActionPending;
+    for (const button of quickReviewButtons) button.disabled = busy || reviewActionPending;
+    for (const button of quickReviewEditButtons) button.disabled = changeLocked || reviewActionPending;
+    for (const button of reviewEditButtons) button.disabled = changeLocked || reviewActionPending;
     for (const button of editButtons) button.disabled = changeLocked;
     attachActiveButton.disabled = busy;
     attachFilesButton.disabled = busy;
@@ -219,6 +286,246 @@
     historyList.append(historyNote);
     const current = sessionList.find(session => session.id === selected);
     if (current || !selected) conversationTitle.textContent = current?.title ?? text.newConversation;
+  }
+
+  function reviewAction(label, description, message) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "transcript-button";
+    button.textContent = label;
+    button.title = description.replace("{0}", () => message.path);
+    button.setAttribute("aria-label", button.title);
+    button.addEventListener("click", () => {
+      if (!selected || button.disabled || reviewActionPending) return;
+      reviewActionPending = true;
+      syncControls();
+      send({ ...message, sessionID: selected });
+    });
+    if (message.type === "reviewDecision") reviewButtons.add(button);
+    else reviewEditButtons.add(button);
+    return button;
+  }
+
+  function renderReviewFiles(failure) {
+    reviewFilesContainer.replaceChildren();
+    reviewButtons.clear();
+    reviewEditButtons.clear();
+    if (failure || reviewLoading || !reviewFiles.length) {
+      const empty = document.createElement("div");
+      empty.className = "menu-empty";
+      empty.textContent = failure || (reviewLoading ? text.loadingChanges : text.noConversationChanges);
+      reviewFilesContainer.append(empty);
+      openReviewAllButton.disabled = true;
+      return;
+    }
+    const root = { folders: new Map(), files: [] };
+    for (const file of reviewFiles) {
+      const segments = file.path.replace(/\\/g, "/").split("/").filter(Boolean);
+      let folder = root;
+      for (const segment of segments.slice(0, -1)) {
+        if (!folder.folders.has(segment)) folder.folders.set(segment, { folders: new Map(), files: [] });
+        folder = folder.folders.get(segment);
+      }
+      folder.files.push(file);
+    }
+    const appendTree = (folder, container, prefix) => {
+      for (const [name, child] of [...folder.folders].sort(([left], [right]) => left.localeCompare(right))) {
+        const details = document.createElement("details");
+        details.className = "review-folder";
+        const path = `${prefix}${name}/`;
+        details.open = expandedReviewFolders.has(path);
+        details.addEventListener("toggle", () => {
+          if (!details.isConnected) return;
+          if (details.open) expandedReviewFolders.add(path);
+          else expandedReviewFolders.delete(path);
+        });
+        const summary = document.createElement("summary");
+        summary.textContent = name;
+        const nested = document.createElement("div");
+        nested.className = "review-children";
+        details.append(summary, nested);
+        appendTree(child, nested, path);
+        container.append(details);
+      }
+      for (const file of folder.files.sort((left, right) => left.path.localeCompare(right.path))) {
+        const row = document.createElement("div");
+        row.className = "review-file";
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "menu-item";
+        const name = file.path.split(/[\\/]/).at(-1) || file.path;
+        open.textContent = `${name} (+${integers.format(file.additions)} / −${integers.format(file.deletions)})`;
+        open.title = file.path;
+        open.setAttribute("aria-label", `${file.path}: ${text.openFileDiff}`);
+        open.disabled = !file.textDiff || !file.complete;
+        open.addEventListener("click", () => {
+          if (!selected || open.disabled) return;
+          reviewMenu.open = false;
+          send({ type: "openReviewFile", sessionID: selected, path: file.path });
+        });
+        if (!open.disabled) reviewButtons.add(open);
+        const info = document.createElement("small");
+        info.textContent = `${text[file.status]} · ${!file.textDiff ? text.noTextDiff
+          : file.complete ? text.openFileDiff : text.incompleteDiff}`;
+        row.append(open, info, reviewAction(file.reviewed ? text.reviewed : text.keep,
+          file.reviewed ? text.markFileUnreviewed : text.markFileReviewed,
+          { type: "reviewDecision", path: file.path, target: "file", id: file.path, reviewed: !file.reviewed }));
+        if (file.restoreAvailable) {
+          row.append(reviewAction(text.restoreFileChanges, text.restoreFileChangesFor,
+            { type: "restoreReviewFile", path: file.path }));
+        } else if (!open.disabled) {
+          row.append(reviewAction(text.undoFileChanges, text.undoFileChangesFor,
+            { type: "undoReviewFile", path: file.path }));
+        }
+        for (const block of file.blocks) {
+          const blockRow = document.createElement("div");
+          blockRow.className = "review-block";
+          const blockSummary = document.createElement("small");
+          blockSummary.textContent = text.blockSummary.replace("{0}", integers.format(block.line))
+            .replace("{1}", integers.format(block.additions)).replace("{2}", integers.format(block.deletions));
+          blockRow.append(blockSummary, reviewAction(block.reviewed ? text.reviewed : text.keep,
+            (block.reviewed ? text.markBlockUnreviewed : text.markBlockReviewed).replace("{1}", blockSummary.textContent),
+            { type: "reviewDecision", path: file.path, target: "block", id: block.id, reviewed: !block.reviewed }));
+          if (!file.restoreAvailable) {
+            blockRow.append(reviewAction(text.undoBlockChanges, text.undoBlockChangesFor.replace("{1}", blockSummary.textContent),
+              { type: "undoReviewBlock", path: file.path, blockID: block.id }));
+          }
+          row.append(blockRow);
+        }
+        container.append(row);
+      }
+    };
+    appendTree(root, reviewFilesContainer, "");
+    syncControls();
+  }
+
+  function renderQuickReview() {
+    quickReviewList.replaceChildren();
+    quickReviewButtons.clear();
+    quickReviewEditButtons.clear();
+    const visible = Boolean(selected && reviewLoaded && !reviewError && reviewFiles.length);
+    quickReview.hidden = !visible;
+    if (!visible) {
+      syncControls();
+      return;
+    }
+    quickReviewToggleButton.setAttribute("aria-expanded", String(quickReviewExpanded));
+    const toggleLabel = quickReviewExpanded ? text.quickReviewCollapse : text.quickReviewExpand;
+    quickReviewToggleButton.title = toggleLabel;
+    quickReviewToggleButton.setAttribute("aria-label", toggleLabel);
+    quickReviewList.hidden = !quickReviewExpanded;
+    let additions = 0;
+    let deletions = 0;
+    for (const file of reviewFiles) {
+      additions += file.additions;
+      deletions += file.deletions;
+    }
+    quickReviewSummary.textContent = reviewFiles.length === 1 ? text.quickReviewOne
+      : text.quickReviewMany.replace("{0}", () => integers.format(reviewFiles.length));
+    quickReviewTotals.replaceChildren();
+    const totalAdditions = document.createElement("span");
+    totalAdditions.className = "quick-review-additions";
+    totalAdditions.textContent = `+${integers.format(additions)}`;
+    const totalDeletions = document.createElement("span");
+    totalDeletions.className = "quick-review-deletions";
+    totalDeletions.textContent = `−${integers.format(deletions)}`;
+    quickReviewTotals.append(totalAdditions, totalDeletions);
+    const allReviewed = reviewFiles.every(file => file.reviewed && file.blocks.every(block => block.reviewed));
+    quickReviewKeepButton.textContent = allReviewed ? text.quickReviewAllReviewed : text.quickReviewKeepAll;
+    quickReviewOpenButton.textContent = text.quickReviewOpen;
+    if (quickReviewExpanded) {
+      for (const file of reviewFiles) {
+        const row = document.createElement("div");
+        row.className = "quick-review-file";
+        row.setAttribute("role", "listitem");
+        const canOpen = Boolean(file.textDiff && file.complete);
+        const open = document.createElement(canOpen ? "button" : "div");
+        if (canOpen) open.type = "button";
+        open.className = "quick-review-file-main";
+        const unavailableDetail = !file.textDiff ? text.noTextDiff : text.incompleteDiff;
+        open.title = canOpen ? file.path : `${file.path} — ${unavailableDetail}`;
+        open.setAttribute("aria-label",
+          `${file.path}: ${canOpen ? text.openFileDiff : unavailableDetail} (+${integers.format(file.additions)} / −${integers.format(file.deletions)})`);
+        const badge = document.createElement("span");
+        badge.className = `quick-review-status quick-review-${file.status}`;
+        badge.textContent = text[file.status].slice(0, 1);
+        badge.title = text[file.status];
+        badge.setAttribute("aria-hidden", "true");
+        const normalized = file.path.replace(/\\/g, "/");
+        const segments = normalized.split("/").filter(Boolean);
+        const name = document.createElement("span");
+        name.className = "quick-review-name";
+        name.textContent = segments.at(-1) || file.path;
+        open.append(badge, name);
+        if (segments.length > 1) {
+          const directory = document.createElement("span");
+          directory.className = "quick-review-dir";
+          directory.textContent = segments.slice(0, -1).join("/");
+          open.append(directory);
+        }
+        const counts = document.createElement("span");
+        counts.className = "quick-review-counts";
+        const added = document.createElement("span");
+        added.className = "quick-review-additions";
+        added.textContent = `+${integers.format(file.additions)}`;
+        const removed = document.createElement("span");
+        removed.className = "quick-review-deletions";
+        removed.textContent = `−${integers.format(file.deletions)}`;
+        counts.append(added, removed);
+        open.append(counts);
+        if (canOpen) {
+          open.addEventListener("click", () => {
+            if (!selected || open.disabled) return;
+            send({ type: "openReviewFile", sessionID: selected, path: file.path });
+          });
+          quickReviewButtons.add(open);
+        }
+        const reviewedButton = document.createElement("button");
+        reviewedButton.type = "button";
+        reviewedButton.className = "quick-review-check";
+        reviewedButton.setAttribute("aria-pressed", String(file.reviewed));
+        if (file.reviewed) reviewedButton.classList.add("reviewed");
+        const reviewedLabel = (file.reviewed ? text.markFileUnreviewed : text.markFileReviewed)
+          .replace("{0}", () => file.path);
+        reviewedButton.title = reviewedLabel;
+        reviewedButton.setAttribute("aria-label", reviewedLabel);
+        reviewedButton.textContent = file.reviewed ? "✓" : "○";
+        reviewedButton.addEventListener("click", () => {
+          if (!selected || reviewedButton.disabled || reviewActionPending) return;
+          reviewActionPending = true;
+          syncControls();
+          send({ type: "reviewDecision", sessionID: selected, path: file.path, target: "file",
+            id: file.path, reviewed: !file.reviewed });
+        });
+        quickReviewButtons.add(reviewedButton);
+        row.append(open);
+        if (file.restoreAvailable || canOpen) {
+          const editMessage = file.restoreAvailable
+            ? { type: "restoreReviewFile", path: file.path }
+            : { type: "undoReviewFile", path: file.path };
+          const editLabel = file.restoreAvailable
+            ? text.restoreFileChangesFor.replace("{0}", () => file.path)
+            : text.undoFileChangesFor.replace("{0}", () => file.path);
+          const editButton = document.createElement("button");
+          editButton.type = "button";
+          editButton.className = "quick-review-edit";
+          editButton.textContent = file.restoreAvailable ? "↺" : "↶";
+          editButton.title = editLabel;
+          editButton.setAttribute("aria-label", editLabel);
+          editButton.addEventListener("click", () => {
+            if (!selected || editButton.disabled || reviewActionPending) return;
+            reviewActionPending = true;
+            syncControls();
+            send({ ...editMessage, sessionID: selected });
+          });
+          quickReviewEditButtons.add(editButton);
+          row.append(editButton);
+        }
+        row.append(reviewedButton);
+        quickReviewList.append(row);
+      }
+    }
+    syncControls();
   }
 
   function searchHistory() {
@@ -605,6 +912,16 @@
     dismissFileSuggestions();
     loadedChanges.clear();
     changeIDs.clear();
+    expandedReviewFolders.clear();
+    reviewFiles = [];
+    reviewLoaded = false;
+    reviewLoading = false;
+    reviewError = "";
+    reviewActionPending = false;
+    quickReviewExpanded = true;
+    reviewMenu.open = false;
+    renderReviewFiles();
+    renderQuickReview();
     turnChange = undefined;
     changingTurn = false;
     transcript.clear();
@@ -695,7 +1012,7 @@
     clearTimeout(historyTimer);
     historyTimer = setTimeout(searchHistory, 200);
   });
-  const menus = [historyMenu, moreMenu, agentMenu, contextMenu];
+  const menus = [historyMenu, reviewMenu, moreMenu, agentMenu, contextMenu];
   for (const menu of menus) {
     menu.addEventListener("toggle", () => {
       if (menu.open) dismissFileSuggestions();
@@ -970,7 +1287,32 @@
       retryID = message.retryID;
       changeIDs = new Set(message.changeIDs);
       turnChange = message.turnChange;
+      reviewFiles = [];
+      reviewLoaded = false;
+      reviewLoading = false;
+      reviewError = "";
+      renderReviewFiles();
+      renderQuickReview();
       updateTranscript(message.messages);
+      if (changeIDs.size || reviewMenu.open) requestReview(!reviewMenu.open);
+      syncControls();
+    } else if (message.type === "conversationChanges" && message.sessionID === selected) {
+      reviewFiles = message.files;
+      reviewLoaded = true;
+      reviewLoading = false;
+      reviewError = "";
+      renderReviewFiles();
+      renderQuickReview();
+      syncControls();
+    } else if (message.type === "reviewLoadFailed" && message.sessionID === selected) {
+      reviewLoading = false;
+      reviewLoaded = false;
+      reviewError = message.message;
+      renderReviewFiles(message.message);
+      renderQuickReview();
+      syncControls();
+    } else if (message.type === "reviewActionFinished" && message.sessionID === selected) {
+      reviewActionPending = false;
       syncControls();
     } else if (message.type === "turnChangeFinished" && message.sessionID === selected) {
       changingTurn = false;
@@ -1124,6 +1466,13 @@
     } else if (message.type === "copied") {
       copyStatus.textContent = text.copied;
     } else if (message.type === "error") {
+      if (reviewLoading) {
+        reviewLoading = false;
+        reviewError = message.message;
+        renderReviewFiles(message.message);
+        renderQuickReview();
+        syncControls();
+      }
       error.textContent = message.message;
     }
   });

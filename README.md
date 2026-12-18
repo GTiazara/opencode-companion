@@ -85,11 +85,34 @@ different directory such as `.agent/skills` in OpenCode's `skills` setting.
 See the OpenCode docs for [instructions](https://opencode.ai/docs/instructions/)
 and [skills](https://opencode.ai/docs/skills/).
 
-When OpenCode provides snapshots, expand **Changed files** beneath a response
-to see added and removed line counts. Open a file from the list to compare the
-reported excerpts in the editor's native diff. In a trusted workspace you
-can undo the latest completed turn's changes and restore them, with
-confirmation. Save open files and back up your own changes first.
+When OpenCode provides snapshots, a compact changed-files panel stays above the
+composer with the file count, total added and removed lines, and each file's
+status, folder, +/− counts, reviewed state, undo/restore and open-diff actions.
+Use its header to collapse or expand it, **Keep all** to mark every file and
+block as reviewed, and **Open diffs** to open all complete diffs. The panel loads
+in the background and stays hidden if the diff API is unavailable. Expand
+**Changed files** beneath a response to see counts for that response only. Use
+**Review conversation changes** to browse the cumulative file tree, open complete
+diffs in VS Code's native multi-file editor, and mark files or blocks as
+reviewed. Review decisions are kept separately for each conversation and
+workspace.
+
+In a trusted workspace, **Undo file changes** and **Undo block changes** restore
+the selected content after confirmation. For text edits, Ctrl+Z in the editor
+reverses the action. VS Code does not put file creation and deletion operations
+on the same Ctrl+Z stack: after undoing one, use **Restore file changes** in the
+review to reinstate the prior state. This action is temporary and will not
+overwrite a file that has appeared or changed in the meantime. Before each
+action, the extension checks the current content, including unsaved editor
+contents, and refuses if it no longer matches the expected state. Incomplete
+or non-text diffs remain listed but cannot be opened or undone. Save open
+files and back up your own changes before reviewing.
+The pending restore state is held in memory and does not survive an extension
+restart.
+
+The conversation review depends on OpenCode snapshots and complete text diffs.
+The existing **Changed files** view remains scoped to a single response; the
+conversation review aggregates changes across the conversation.
 
 The chat's title bar shows an update icon when the VS Code Marketplace or
 Open VSX offers a newer stable release. It opens the Extensions panel and

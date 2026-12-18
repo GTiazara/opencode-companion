@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
+const { mkdtemp, mkdir, readFile, writeFile, rm } = require("node:fs/promises");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
@@ -13,6 +13,7 @@ const model = { providerID: "fixture", id: "chat" };
 const sessionID = "ses_fixture";
 const sessionPath = `/api/session/${sessionID}`;
 const otherSessionID = "ses_history";
+const otherSessionPath = `/api/session/${otherSessionID}`;
 const permission = { id: "req_fixture", action: "read", resources: ["fixture.txt"] };
 const replyPath = `${sessionPath}/permission/${permission.id}/reply`;
 const partialAnswer = "Partial answer";
@@ -29,6 +30,66 @@ const tool = {
   type: "tool", id: "read_fixture", name: "read",
   state: { status: "completed", input: { file: "fixture.txt" }, content: [{ type: "text", text: "Fixture contents" }] }
 };
+async function removeTestRoot(directory, attempt = 0) {
+  try {
+    await rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    if (!["EBUSY", "EPERM"].includes(error.code) || attempt >= 5) throw error;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await removeTestRoot(directory, attempt + 1);
+  }
+}
+async function waitForFileContent(filePath, expected) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      const content = await readFile(filePath, "utf8");
+      if (content === expected) return;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(await readFile(filePath, "utf8"), expected);
+}
+async function waitForFileAbsent(filePath) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      await readFile(filePath, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  await assert.rejects(readFile(filePath, "utf8"), { code: "ENOENT" });
+}
+const fixtureBeforeLines = Array.from({ length: 14 }, (_, index) => `const line${index + 1} = ${index + 1};`);
+const fixtureAfterLines = fixtureBeforeLines.map((line, index) => index === 0 ? "const line1 = 2;" : line);
+const fixtureReviewPatch = [
+  "--- a/src/fixture.ts", "+++ b/src/fixture.ts", "@@ -1,14 +1,14 @@",
+  `-${fixtureBeforeLines[0]}`, `+${fixtureAfterLines[0]}`,
+  ...fixtureBeforeLines.slice(1).map(line => ` ${line}`)
+].join("\n") + "\n";
+const blockPath = "src/block.ts";
+const originalBlock = "first\nnew\nmiddle\nafter\nlast\n";
+const cumulativeBlock = { file: blockPath, status: "modified", additions: 2, deletions: 2,
+  patch: "@@ -1,5 +1,5 @@\n first\n-old\n+new\n middle\n-before\n+after\n last\n" };
+const earlierChanges = [
+  { file: blockPath, status: "modified", additions: 1, deletions: 1,
+    patch: "@@ -1,5 +1,5 @@\n first\n-old\n+new\n middle\n before\n last\n" },
+  { file: "src/nested/added.js", additions: 1, deletions: 0, status: "added",
+    patch: "--- /dev/null\n+++ b/src/nested/added.js\n@@ -0,0 +1 @@\n+export const added = true;\n" },
+  { file: "src/gone.ts", status: "deleted", additions: 0, deletions: 1,
+    patch: "@@ -1 +0,0 @@\n-export const gone = true;\n\\ No newline at end of file\n" },
+  { file: "src/image.bin", status: "added", additions: 0, deletions: 0, patch: "" },
+  { file: "src/partial.ts", status: "modified", additions: 1, deletions: 1,
+    patch: "@@ -12 +12 @@\n-old\n+new\n" }
+];
+const latestChanges = [
+  { file: "src/fixture.ts", additions: 1, deletions: 1, status: "modified", patch: fixtureReviewPatch },
+  { file: blockPath, status: "modified", additions: 1, deletions: 1,
+    patch: "@@ -1,5 +1,5 @@\n first\n new\n middle\n-before\n+after\n last\n" }
+];
 
 function openCodeFixture() {
   const requests = [];
@@ -38,6 +99,7 @@ function openCodeFixture() {
   const permissions = [];
   const inbox = [];
   let running = false;
+  let missingDiff = 2;
   const agents = [
     { id: "build", name: "Build", description: "Implement changes", mode: "primary", hidden: false },
     { id: "plan", name: "Plan", description: "Plan the work", mode: "primary", hidden: false }
@@ -72,12 +134,35 @@ function openCodeFixture() {
       case "GET /api/session": return json({ data: sessions, cursor: {} });
       case "GET /api/session/active": return json({ data: running ? { [sessionID]: { type: "running" } } : {} });
       case `GET ${sessionPath}`: return json({ data: sessions[0] });
-      case `GET ${sessionPath}/diff`:
-        if (url.searchParams.get("from") !== "snapshot_before" || url.searchParams.get("to") !== "snapshot_after") {
-          return response.writeHead(400).end("Expected response snapshot range");
+      case `GET ${sessionPath}/diff`: {
+        const from = url.searchParams.get("from");
+        const to = url.searchParams.get("to");
+        if (Number(url.searchParams.get("context")) < 4000) return response.writeHead(400).end("Expected full context");
+        if (from === "msg_earlier" && to === from) return json({ data: earlierChanges });
+        if (from === "msg_user_0" && to === from) return json({ data: latestChanges });
+        if (from === "msg_earlier" && to === "msg_user_0") {
+          return json({ data: [cumulativeBlock, { ...cumulativeBlock, file: "user-only.ts" }] });
         }
-        return json({ data: [{ file: "src/fixture.ts", additions: 1, deletions: 1, status: "modified",
-          patch: "--- a/src/fixture.ts\n+++ b/src/fixture.ts\n@@ -1 +1 @@\n-const line1 = 1;\n+const line1 = 2;\n" }] });
+        return response.writeHead(400).end("Expected inclusive user message IDs");
+      }
+      case `GET ${otherSessionPath}`: return json({ data: sessions.find(item => item.id === otherSessionID) });
+      case `GET ${otherSessionPath}/inbox`:
+      case `GET ${otherSessionPath}/permission`: return json({ data: [] });
+      case `GET ${otherSessionPath}/message`: return json({ data: [
+        { type: "user", id: "msg_other", text: "Different conversation" },
+        { type: "assistant", id: "msg_other_answer", time: { created: started, completed: started + 1 },
+          content: [{ type: "text", text: "Other response" }],
+          snapshot: { start: "other_before", end: "other_after", files: [blockPath] } }
+      ], cursor: {} });
+      case `GET ${otherSessionPath}/diff`:
+        if (missingDiff > 0) {
+          missingDiff--;
+          return response.writeHead(404).end("No diff API");
+        }
+        if (url.searchParams.get("from") !== "msg_other" || url.searchParams.get("to") !== "msg_other") {
+          return response.writeHead(400).end("Expected this conversation's user ID");
+        }
+        return json({ data: [cumulativeBlock] });
       case `POST ${sessionPath}/revert/stage`:
         sessions[0].revert = { messageID: payload.messageID, snapshot: "snapshot_after" };
         return json({ data: sessions[0].revert });
@@ -176,7 +261,7 @@ function openCodeFixture() {
   };
 }
 
-test("the chat accepts Explorer and system file drops, restores and stops a turn, then copies and retries", { timeout: 90000 }, async t => {
+test("chat handles file drops, interruption, cumulative review across conversations and retry", { timeout: 120000 }, async t => {
   const fixture = openCodeFixture();
   const root = await mkdtemp(join(tmpdir(), "opencode-companion-e2e-"));
   const workspace = join(root, "workspace");
@@ -189,7 +274,11 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await once(fixture.server, "listening");
     await Promise.all([mkdir(workspace), mkdir(join(state, "opencode"), { recursive: true }), mkdir(join(profile, "User"), { recursive: true })]);
     await mkdir(join(workspace, "src"), { recursive: true });
-    await writeFile(join(workspace, "src", "fixture.ts"), Array.from({ length: 14 }, (_, index) => `const line${index + 1} = ${index + 1};`).join("\n"));
+    await writeFile(join(workspace, "src", "fixture.ts"), `${fixtureAfterLines.join("\n")}\n`);
+    await writeFile(join(workspace, "src", "block.ts"), originalBlock);
+    await writeFile(join(workspace, "src", "image.bin"), Buffer.from([0, 1, 2]));
+    await mkdir(join(workspace, "src", "nested"));
+    await writeFile(join(workspace, "src", "nested", "added.js"), "export const added = true;\n");
     await Promise.all([
       writeFile(droppedFile, "dropped context"),
       writeFile(join(workspace, "explorer-context.txt"), "file from the Explorer"),
@@ -237,7 +326,8 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     const dropHeader = window.locator(".pane-header").filter({ hasText: "OpenCode Context" });
     await dropHeader.waitFor();
     if (await dropHeader.getAttribute("aria-expanded") !== "true") await dropHeader.click();
-    await explorerFile.dragTo(dropTarget);
+    await dropTarget.waitFor();
+    await explorerFile.dragTo(dropTarget, { steps: 12 });
     await chat.locator(".attachment-chip").getByText("@explorer-context.txt", { exact: true }).waitFor();
     assert.equal(await input.inputValue(), "");
     await status.getByText("Connected", { exact: true }).waitFor();
@@ -462,11 +552,144 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await assertClipboard(markdown.getByRole("button", { name: "Copy code" }), codeSample);
     await assertClipboard(transcript.locator(".message-assistant").getByRole("button", { name: "Copy message" }), formattedAnswer);
 
-    fixture.messages.at(-1).snapshot = { start: "snapshot_before", end: "snapshot_after", files: ["src/fixture.ts"] };
+    const latestPrompt = fixture.messages[0];
+    fixture.messages.unshift(
+      { type: "user", id: "msg_earlier", text: "Prepare the first change" },
+      { type: "assistant", id: "msg_earlier_answer", time: { created: started - 2, completed: started - 1 },
+        content: [{ type: "text", text: "Earlier answer" }],
+        snapshot: { start: "snapshot_first", end: "snapshot_before", files: earlierChanges.map(file => file.file) } },
+      { type: "idle", id: "msg_idle" }
+    );
+    fixture.messages.at(-1).snapshot = {
+      start: "snapshot_before", end: "snapshot_after", files: latestChanges.map(file => file.file)
+    };
     await chat.getByRole("button", { name: "Refresh", exact: true }).click();
-    await transcript.getByText("Changed files", { exact: true }).click();
+    await transcript.getByText("Earlier answer", { exact: true }).waitFor({ state: "attached" });
+    const quick = chat.locator("#quick-review");
+    await quick.waitFor();
+    assert.equal(await quick.locator("#quick-review-summary").textContent(), "6 files changed");
+    assert.deepEqual(await quick.locator("#quick-review-totals > span").allTextContents(), ["+5", "−5"]);
+    assert.equal(await quick.locator(".quick-review-file").count(), 6);
+    const quickFixture = quick.getByRole("button", { name: "src/fixture.ts: Open file diff (+1 / −1)", exact: true });
+    assert.deepEqual(await quickFixture.locator(".quick-review-counts > span").allTextContents(), ["+1", "−1"]);
+    assert.equal(await quick.locator(".quick-review-file-main").filter({ hasText: "image.bin" }).getAttribute("title"),
+      "src/image.bin — No text diff is available.");
+    await quick.getByRole("button", { name: "Undo file changes: src/fixture.ts", exact: true }).waitFor();
+    const quickToggle = quick.locator("#quick-review-toggle");
+    await quickToggle.click();
+    assert.equal(await quick.locator("#quick-review-files").isHidden(), true);
+    assert.equal(await quickToggle.getAttribute("aria-expanded"), "false");
+    await quickToggle.click();
+    await quick.locator("#quick-review-files").waitFor();
+    await transcript.getByText("Changed files", { exact: true }).last().click();
+    await transcript.getByRole("button", { name: "src/block.ts (+1 / −1)" }).waitFor();
     await transcript.getByRole("button", { name: "src/fixture.ts (+1 / −1)" }).click();
-    await window.locator(".tab[aria-label*='OpenCode diff excerpts']").waitFor();
+    await window.locator(".tab[aria-label*='OpenCode diff']").waitFor();
+    const reviewButton = chat.locator("#review-button");
+    const review = chat.locator("#review-files");
+    const reviewAction = name => review.getByRole("button", { name, exact: true });
+    const blockRow = review.locator(".review-file").filter({ hasText: "block.ts" });
+    const reviewDialog = window.locator(".monaco-dialog-box");
+    const confirmReview = async (name, confirmation = "Undo changes") => {
+      await reviewAction(name).click();
+      await reviewDialog.getByRole("button", { name: confirmation, exact: true }).click();
+      await reviewDialog.waitFor({ state: "hidden" });
+    };
+    const focusEditor = async () => {
+      await window.locator(".editor-group-container.active .monaco-editor:visible .view-lines .view-line")
+        .first().click({ position: { x: 15, y: 7 } });
+    };
+    const saveEditor = async (name, expected) => {
+      await window.locator(`.tab.active.dirty[aria-label*="${name}"]`).waitFor();
+      await focusEditor();
+      await window.keyboard.press("Control+s");
+      await waitForFileContent(join(workspace, "src", name), expected);
+    };
+    const undoEditor = async () => {
+      await focusEditor();
+      await window.keyboard.press("Control+z");
+    };
+    const markFile = "Mark file as reviewed: src/block.ts";
+    const reviewedFile = "Mark file as not reviewed: src/block.ts";
+    const markBlock = "Mark block as reviewed: src/block.ts, Line 2 (+1 / −1)";
+    const reviewedBlock = "Mark block as not reviewed: src/block.ts, Line 2 (+1 / −1)";
+    await reviewButton.click();
+    await chat.locator("#review-menu[open]").waitFor();
+    await review.getByText("src", { exact: true }).click();
+    await review.getByText("nested", { exact: true }).click();
+    assert.equal(await review.locator(".review-file").count(), 6);
+    assert.equal(await blockRow.count(), 1);
+    assert.equal(await reviewAction("src/block.ts: Open file diff").textContent(), "block.ts (+2 / −2)");
+    assert.equal(await blockRow.locator(".review-block").count(), 2);
+    assert.equal(await review.getByText("Modified · Open file diff", { exact: true }).count(), 2);
+    await review.getByText("Deleted · Open file diff", { exact: true }).waitFor();
+    await review.getByText("Added · Open file diff", { exact: true }).waitFor();
+    await review.getByText("Added · No text diff is available.", { exact: true }).waitFor();
+    await review.getByText("Modified · The full diff is unavailable.", { exact: true }).waitFor();
+    for (const name of ["src/image.bin", "src/partial.ts"]) {
+      assert.equal(await reviewAction(`${name}: Open file diff`).isDisabled(), true);
+      assert.equal(await reviewAction(`Undo file changes: ${name}`).count(), 0);
+    }
+    await reviewAction(markFile).click();
+    await reviewAction(reviewedFile).waitFor();
+    await quick.getByRole("button", { name: reviewedFile, exact: true }).waitFor();
+    await reviewAction(markBlock).click();
+    await reviewAction(reviewedBlock).waitFor();
+    await reviewAction("src/nested/added.js: Open file diff").waitFor();
+    await chat.getByRole("button", { name: "Open all complete diffs", exact: true }).click();
+    const multiDiffTab = window.locator(".tab[aria-label*='OpenCode changes']");
+    await multiDiffTab.waitFor();
+    assert.match(await multiDiffTab.getAttribute("aria-label"), /4 files/);
+    await reviewButton.click();
+    await chat.locator("#review-menu[open]").waitFor();
+    await confirmReview("Undo file changes: src/fixture.ts");
+    await saveEditor("fixture.ts", `${fixtureBeforeLines.join("\n")}\n`);
+    await undoEditor();
+    await saveEditor("fixture.ts", `${fixtureAfterLines.join("\n")}\n`);
+    const undoFirst = "Undo block changes: src/block.ts, Line 2 (+1 / −1)";
+    await confirmReview(undoFirst);
+    await saveEditor("block.ts", originalBlock.replace("new", "old"));
+    await undoEditor();
+    await saveEditor("block.ts", originalBlock);
+    await focusEditor();
+    await window.keyboard.press("Control+Home");
+    await window.keyboard.press("ArrowDown");
+    await window.keyboard.press("Shift+End");
+    await window.keyboard.insertText("user edit");
+    await window.locator('.tab.active.dirty[aria-label*="block.ts"]').waitFor();
+    await confirmReview(undoFirst);
+    await alert.getByText("This block changed after the agent's response; no changes were undone.", { exact: true }).waitFor();
+    await confirmReview("Undo file changes: src/block.ts");
+    await alert.getByText("This file changed after the agent's response; no changes were undone.", { exact: true }).waitFor();
+    assert.equal(await readFile(join(workspace, "src", "block.ts"), "utf8"), originalBlock);
+    await confirmReview("Undo block changes: src/block.ts, Line 4 (+1 / −1)");
+    const editedBlock = originalBlock.replace("new", "user edit");
+    await saveEditor("block.ts", editedBlock.replace("after", "before"));
+    await undoEditor();
+    await saveEditor("block.ts", editedBlock);
+
+    const addedFilePath = join(workspace, "src", "nested", "added.js");
+    const restoreAdded = "Restore file changes: src/nested/added.js";
+    await confirmReview("Undo block changes: src/nested/added.js, Line 1 (+1 / −0)");
+    await waitForFileAbsent(addedFilePath);
+    await reviewAction(restoreAdded).waitFor();
+    await writeFile(addedFilePath, "user file\n");
+    await confirmReview(restoreAdded, "Restore changes");
+    await chat.getByText("This file changed after the review undo; it was not restored.", { exact: true }).waitFor();
+    assert.equal(await readFile(addedFilePath, "utf8"), "user file\n");
+    await rm(addedFilePath);
+    await confirmReview(restoreAdded, "Restore changes");
+    await waitForFileContent(addedFilePath, "export const added = true;\n");
+    const gone = join(workspace, "src", "gone.ts");
+    await confirmReview("Undo file changes: src/gone.ts");
+    await waitForFileContent(gone, "export const gone = true;");
+    await confirmReview("Restore file changes: src/gone.ts", "Restore changes");
+    await waitForFileAbsent(gone);
+    await reviewAction("Undo file changes: src/gone.ts").waitFor();
+    await reviewButton.click();
+    assert.equal(await alert.textContent(), "");
+    await explorerIcon.click();
+    await chatIcon.click();
     const undo = chat.getByRole("button", { name: "Undo last turn's changes", exact: true });
     const restore = chat.getByRole("button", { name: "Restore last turn's changes", exact: true });
     const turnDialog = window.locator(".monaco-dialog-box");
@@ -479,7 +702,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await turnDialog.getByRole("button", { name: "Restore changes", exact: true }).click();
     await undo.waitFor();
     assert.deepEqual(fixture.requests.find(request => request.route === `POST ${sessionPath}/revert/stage`).payload,
-      { messageID: fixture.messages[0].id, files: true });
+      { messageID: latestPrompt.id, files: true });
     assert.equal(fixture.count(`DELETE ${sessionPath}/revert`), 1);
 
     await input.fill("Keep this draft");
@@ -508,6 +731,35 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 2);
     assert.equal(await input.inputValue(), "Keep this draft");
 
+    await historyButton.click();
+    await chat.getByRole("button", { name: "Older conversation", exact: true }).click();
+    await transcript.getByText("Other response", { exact: true }).waitFor();
+    await quick.waitFor({ state: "hidden" });
+    assert.equal(await alert.textContent(), "");
+    await reviewButton.click();
+    await review.getByText("File diffs are not available from this OpenCode service.", { exact: true }).waitFor();
+    assert.equal(await input.isEnabled(), true);
+    await reviewButton.click();
+    await reviewButton.click();
+    await review.getByText("src", { exact: true }).click();
+    assert.equal(await review.locator(".review-file").count(), 1);
+    await quick.waitFor();
+    assert.equal(await quick.locator("#quick-review-summary").textContent(), "1 file changed");
+    assert.deepEqual(await quick.locator("#quick-review-totals > span").allTextContents(), ["+2", "−2"]);
+    await reviewAction(markFile).waitFor();
+    await reviewAction(markBlock).waitFor();
+    await historyButton.click();
+    await chat.getByRole("button", { name: "Renamed outside VS Code", exact: true }).click();
+    await transcript.getByText("Earlier answer", { exact: true }).waitFor({ state: "attached" });
+    await quick.getByRole("button", { name: reviewedFile, exact: true }).waitFor();
+    await reviewButton.click();
+    await review.getByText("src", { exact: true }).click();
+    await reviewAction(reviewedFile).waitFor();
+    await reviewAction(reviewedBlock).waitFor();
+    assert.equal(await review.locator(".review-file").count(), 6);
+    const otherMessageRequests = fixture.count(`GET ${otherSessionPath}/message`);
+    assert.equal(otherMessageRequests, 1);
+
     await chat.locator("#more-button").click();
     await chat.getByRole("button", { name: "Rename conversation" }).waitFor();
     await chat.getByRole("button", { name: "Delete selected conversation" }).waitFor();
@@ -526,7 +778,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await dialog.getByRole("button", { name: "Delete", exact: true }).click();
     await remove.waitFor({ state: "detached" });
     assert.equal(fixture.count(removeRoute), 1);
-    assert.equal(fixture.count(`GET /api/session/${otherSessionID}/message`), 0);
+    assert.equal(fixture.count(`GET ${otherSessionPath}/message`), otherMessageRequests);
     await history.getByRole("button", { name: "Renamed outside VS Code", exact: true }).waitFor();
     assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
     await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
@@ -566,7 +818,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     assert.ok(await transcript.locator("article").count() >= benchmarkMessages.length);
     assert.equal(await alert.textContent(), "");
   } catch (error) {
-    t.diagnostic(`OpenCode fixture requests: ${JSON.stringify(fixture.requests)}`);
+    t.diagnostic(`Last fixture requests: ${fixture.requests.slice(-12).map(item => item.route).join(", ")}`);
     throw error;
   } finally {
     try {
@@ -574,7 +826,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     } finally {
       fixture.server.close();
       fixture.server.closeAllConnections();
-      await rm(root, { recursive: true, force: true });
+      await removeTestRoot(root);
     }
   }
 });
