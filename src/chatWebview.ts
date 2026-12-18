@@ -57,6 +57,18 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     rename: vscode.l10n.t("Rename conversation"),
     renamePrompt: vscode.l10n.t("Enter a new conversation title."),
     renamePlaceholder: vscode.l10n.t("Conversation title"),
+    searchHistory: vscode.l10n.t("Search conversations"),
+    noHistoryMatches: vscode.l10n.t("No matching conversations."),
+    fork: vscode.l10n.t("Fork conversation"),
+    compact: vscode.l10n.t("Compact conversation"),
+    exportMarkdown: vscode.l10n.t("Export as Markdown"),
+    archive: vscode.l10n.t("Archive conversation"),
+    editMessage: vscode.l10n.t("Edit"),
+    editMessageDetail: vscode.l10n.t("Edit and resend in a fork of this conversation"),
+    usageTokens: vscode.l10n.t("{0} tokens", "{0}"),
+    usageContext: vscode.l10n.t("Context: {0}", "{0}"),
+    usageContextLimit: vscode.l10n.t("Context: {0} / {1} ({2})", "{0}", "{1}", "{2}"),
+    compacting: vscode.l10n.t("Compacting..."),
     model: vscode.l10n.t("Model"),
     loadingModels: vscode.l10n.t("Loading models..."),
     agent: vscode.l10n.t("Agent"),
@@ -124,12 +136,15 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${style}"></head>
     <body><header><div class="heading">
     <div class="conversation-heading"><strong id="conversation-title">${escapeHtml(text.newConversation)}</strong>
-    <div class="status-line"><span class="status-dot" aria-hidden="true"></span><span id="status" role="status">${escapeHtml(text.connecting)}</span></div></div>
+    <div class="status-line"><span class="status-dot" aria-hidden="true"></span><span id="status" role="status">${escapeHtml(text.connecting)}</span></div>
+    <div id="usage" class="usage-line" hidden></div></div>
     <div class="actions">
     <details id="history-menu" class="popover" name="chat-menu"><summary id="history-button" class="icon-button" title="${escapeHtml(text.history)}" aria-label="${escapeHtml(text.history)}">
     <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></summary>
-    <div class="popover-menu history-list" role="menu" id="history-list">
-    <div id="history-note" class="history-note" hidden>${escapeHtml(text.historyLimit)}</div></div></details>
+    <div class="popover-menu history-list" role="menu">
+    <input id="history-search" class="history-search" type="search" aria-label="${escapeHtml(text.searchHistory)}" placeholder="${escapeHtml(text.searchHistory)}">
+    <div id="history-list">
+    <div id="history-note" class="history-note" hidden>${escapeHtml(text.historyLimit)}</div></div></div></details>
     <template id="history-delete-icon">
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></template>
     <button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
@@ -137,6 +152,10 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <details id="more-menu" class="popover" name="chat-menu"><summary id="more-button" class="icon-button" title="${escapeHtml(text.more)}" aria-label="${escapeHtml(text.more)}">&#x22ef;</summary>
     <div class="popover-menu" role="menu">
     <button id="rename" class="menu-item" role="menuitem" disabled>${escapeHtml(text.rename)}</button>
+    <button id="fork" class="menu-item" role="menuitem" disabled>${escapeHtml(text.fork)}</button>
+    <button id="compact" class="menu-item" role="menuitem" disabled>${escapeHtml(text.compact)}</button>
+    <button id="export" class="menu-item" role="menuitem" disabled>${escapeHtml(text.exportMarkdown)}</button>
+    <button id="archive" class="menu-item" role="menuitem" disabled>${escapeHtml(text.archive)}</button>
     <button id="delete" class="menu-item" role="menuitem" disabled>${escapeHtml(text.deleteConversation)}</button>
     </div></details></div></div>
     <div class="toolbar-row"><details id="agent-menu" class="agent-menu" name="chat-menu">

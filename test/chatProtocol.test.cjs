@@ -21,6 +21,10 @@ test("commands require the fields of their own variant", () => {
   assert.equal(isIncoming({ type: "agent", sessionID: "s1" }), false);
   assert.ok(isIncoming({ type: "rename", sessionID: "s1" }));
   assert.equal(isIncoming({ type: "permission", requestID: "p", decision: "unknown" }), false);
+  assert.ok(isIncoming({ type: "editMessage", sessionID: "s1", messageID: "m1" }));
+  assert.equal(isIncoming({ type: "editMessage", sessionID: "s1" }), false);
+  assert.ok(isIncoming({ type: "searchSessions", query: "bug" }));
+  assert.equal(isIncoming({ type: "archive" }), false);
   assert.equal(isIncoming({ type: "constructor" }), false);
 });
 
@@ -35,4 +39,9 @@ test("snapshots and stream updates validate their nested data", () => {
   assert.equal(isOutgoing({ type: "selected", sessionID: "s1" }), false);
   assert.equal(isOutgoing({ ...message, part: { ...part, ordinal: "0" } }), false);
   assert.equal(isOutgoing({ type: "messages", sessionID: "s1", messages: [{ role: "assistant", id: "m1" }] }), false);
+  const usage = { type: "usage", sessionID: "s1", tokens: 10, cost: 0.01, compacting: false };
+  assert.ok(isOutgoing({ ...usage, context: 5, contextLimit: 100 }));
+  assert.equal(isOutgoing({ ...usage, tokens: 1.5 }), false);
+  assert.equal(isOutgoing({ ...usage, cost: -1 }), false);
+  assert.equal(isOutgoing({ type: "sessions", sessions: [], truncated: false, query: 3 }), false);
 });

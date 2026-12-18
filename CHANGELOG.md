@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- Search the history and archive conversations, with undo.
+- Fork a conversation; edit and resend a message in a fork that preserves the original.
+- Export a conversation as Markdown in a new editor.
+- Show tokens, cost and context size, and compact a conversation.
+- Notify when a response ends while the chat panel is hidden.
+
 ## 0.8.0
 
 - Discover and run OpenCode slash commands with arguments.

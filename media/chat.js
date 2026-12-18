@@ -44,12 +44,22 @@
   const refreshButton = document.getElementById("refresh");
   const deleteButton = document.getElementById("delete");
   const renameButton = document.getElementById("rename");
+  const forkButton = document.getElementById("fork");
+  const compactButton = document.getElementById("compact");
+  const exportButton = document.getElementById("export");
+  const archiveButton = document.getElementById("archive");
+  const historySearch = document.getElementById("history-search");
+  const usageLine = document.getElementById("usage");
+  const editButtons = new Set();
   const moreMenu = document.getElementById("more-menu");
   const { mergeSnapshot, applyActivity } = globalThis.transcriptState;
   const views = new Map();
   let transcript = new Map();
   const dirty = new Set();
   const seconds = new Intl.NumberFormat(document.documentElement.lang, { style: "unit", unit: "second" });
+  const integers = new Intl.NumberFormat(document.documentElement.lang);
+  const dollars = new Intl.NumberFormat(document.documentElement.lang, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
+  const percents = new Intl.NumberFormat(document.documentElement.lang, { style: "percent" });
   let frame;
   let execution;
   let canStop = false;
@@ -70,6 +80,10 @@
   let changingAgent = false;
   let deleting = false;
   let renaming = false;
+  let sessionAction = false;
+  let historyQuery = "";
+  let historyTimer;
+  let compacting = false;
   const attachments = new Map();
   let pendingAttachments = 0;
   let fileMention;
@@ -103,7 +117,7 @@
   }
 
   function isBusy() {
-    return sending || changingModel || changingAgent || deleting || renaming || changingTurn;
+    return sending || changingModel || changingAgent || deleting || renaming || changingTurn || sessionAction;
   }
 
   function duration(ms) {
@@ -144,6 +158,12 @@
     deleteButton.disabled = busy || !selected;
     for (const button of historyDeleteButtons) button.disabled = busy;
     renameButton.disabled = busy || !selected;
+    const changeLocked = busy || !selected || running() || stopping || compacting;
+    forkButton.disabled = changeLocked;
+    compactButton.disabled = changeLocked;
+    archiveButton.disabled = changeLocked;
+    exportButton.disabled = busy || !selected;
+    for (const button of editButtons) button.disabled = changeLocked;
     attachActiveButton.disabled = busy;
     attachFilesButton.disabled = busy;
     attachTerminalButton.disabled = busy;
@@ -164,7 +184,7 @@
     if (!sessionList.length) {
       const empty = document.createElement("div");
       empty.className = "menu-empty";
-      empty.textContent = text.emptyHistory;
+      empty.textContent = historyQuery ? text.noHistoryMatches : text.emptyHistory;
       historyList.append(empty);
     }
     for (const session of sessionList) {
@@ -200,7 +220,28 @@
     }
     historyList.append(historyNote);
     const current = sessionList.find(session => session.id === selected);
-    conversationTitle.textContent = current?.title ?? text.newConversation;
+    if (current || !selected) conversationTitle.textContent = current?.title ?? text.newConversation;
+  }
+
+  function searchHistory() {
+    clearTimeout(historyTimer);
+    historyTimer = undefined;
+    send({ type: "searchSessions", query: historyQuery });
+  }
+
+  function formatUsage(message) {
+    const parts = [];
+    if (message.tokens) parts.push(text.usageTokens.replace("{0}", () => integers.format(message.tokens)));
+    if (message.cost) parts.push(dollars.format(message.cost));
+    if (message.context !== undefined) {
+      parts.push(message.contextLimit
+        ? text.usageContextLimit.replace("{0}", () => integers.format(message.context))
+          .replace("{1}", () => integers.format(message.contextLimit))
+          .replace("{2}", () => percents.format(message.context / message.contextLimit))
+        : text.usageContext.replace("{0}", () => integers.format(message.context)));
+    }
+    if (message.compacting) parts.push(text.compacting);
+    return parts.join(" · ");
   }
 
   function renderModels() {
@@ -418,7 +459,21 @@
       views.set(item.id, view);
     }
     if (item.role === "user") {
-      view.article.replaceChildren(view.label, pre(item.text), copyButton(item.text));
+      if (view.edit) editButtons.delete(view.edit);
+      view.edit = document.createElement("button");
+      view.edit.type = "button";
+      view.edit.className = "transcript-button edit-message";
+      view.edit.textContent = text.editMessage;
+      view.edit.title = text.editMessageDetail;
+      view.edit.addEventListener("click", () => {
+        if (view.edit.disabled || !selected) return;
+        sessionAction = true;
+        syncControls();
+        send({ type: "editMessage", sessionID: selected, messageID: item.id });
+      });
+      editButtons.add(view.edit);
+      view.article.replaceChildren(view.label, pre(item.text), copyButton(item.text), view.edit);
+      syncControls();
       return view.article;
     }
     const nodes = [];
@@ -522,6 +577,10 @@
     changingTurn = false;
     transcript.clear();
     views.clear();
+    editButtons.clear();
+    compacting = false;
+    usageLine.hidden = true;
+    usageLine.textContent = "";
     dirty.clear();
     messages.replaceChildren();
     permissions.replaceChildren();
@@ -588,6 +647,21 @@
     moreMenu.open = false;
     syncControls();
     send({ type: "rename", sessionID: selected });
+  });
+  for (const [button, type] of [[forkButton, "fork"], [compactButton, "compact"], [exportButton, "exportMarkdown"],
+    [archiveButton, "archive"]]) {
+    button.addEventListener("click", () => {
+      if (!selected || button.disabled) return;
+      sessionAction = true;
+      moreMenu.open = false;
+      syncControls();
+      send({ type, sessionID: selected });
+    });
+  }
+  historySearch.addEventListener("input", () => {
+    historyQuery = historySearch.value.trim().slice(0, 200);
+    clearTimeout(historyTimer);
+    historyTimer = setTimeout(searchHistory, 200);
   });
   const menus = [historyMenu, moreMenu, agentMenu, contextMenu];
   for (const menu of menus) {
@@ -780,9 +854,28 @@
       return;
     }
     if (message.type === "sessions") {
+      if ((message.query ?? "") !== historyQuery) {
+        // A plain refresh while filtering: rerun the active search instead of showing unfiltered results.
+        if (message.query === undefined && historyTimer === undefined) searchHistory();
+        return;
+      }
       sessionList = message.sessions;
       renderHistory();
       historyNote.hidden = !message.truncated;
+    } else if (message.type === "usage") {
+      if (message.sessionID !== selected) return;
+      compacting = message.compacting;
+      usageLine.textContent = formatUsage(message);
+      usageLine.hidden = !usageLine.textContent;
+      syncControls();
+    } else if (message.type === "draft") {
+      if (message.sessionID !== selected) return;
+      input.value = message.text;
+      input.selectionStart = input.selectionEnd = message.text.length;
+      input.focus();
+    } else if (message.type === "sessionActionFinished") {
+      sessionAction = false;
+      syncControls();
     } else if (message.type === "agents") {
       agentListData = message.agents;
       agentsReady = true;

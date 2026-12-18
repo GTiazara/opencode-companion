@@ -23,6 +23,8 @@
   const incoming = {
     ready: { sessionID: optional(string) }, refresh: empty, new: empty,
     select: session, delete: session, stop: session, rename: session,
+    archive: session, fork: session, compact: session, exportMarkdown: session,
+    editMessage: { ...session, messageID: string }, searchSessions: { query: string },
     retry: { ...session, messageID: string }, model: { ...session, modelKey: string },
     agent: { ...session, agentName: string },
     send: { ...text, attachmentIDs: array(string), sessionID: optional(string), delivery: optional(oneOf("queue", "steer")) },
@@ -40,7 +42,10 @@
   };
   const outgoing = {
     status: { message: string }, error: { message: string },
-    sessions: { sessions: array(shape({ id: string, title: string })), truncated: boolean },
+    sessions: { sessions: array(shape({ id: string, title: string })), truncated: boolean, query: optional(string) },
+    usage: { ...session, tokens: count, cost: value => Number.isFinite(value) && value >= 0,
+      context: optional(count), contextLimit: optional(count), compacting: boolean },
+    draft: { ...session, ...text },
     agents: { agents: array(shape({ name: string, label: string, description: optional(string) })) },
     models: { models: array(shape({ id: string, key: string, providerID: string, name: string })) },
     modelSelection: { key: string, label: string },
@@ -71,7 +76,7 @@
     })) },
     sent: { ...session, ...text, retry: boolean },
     modelChanged: empty, modelChangeFailed: empty, agentChanged: empty, agentChangeFailed: empty,
-    deleteFinished: empty, renameFinished: empty, sendFailed: empty, copied: empty
+    deleteFinished: empty, renameFinished: empty, sessionActionFinished: empty, sendFailed: empty, copied: empty
   };
   const check = (variants, value) => typeof value?.type === "string" && Object.hasOwn(variants, value.type) &&
     shape(variants[value.type])(value);

@@ -72,6 +72,18 @@ suivez les instructions. Ne partagez jamais vos clés dans le chat.
    la fois. Entrée envoie le message ; Maj+Entrée ajoute une ligne ; Échap
    ferme le menu ouvert ou arrête la réponse en cours.
 
+Les instructions du projet et les skills sont chargées par OpenCode, pas par
+cette extension. Placez les consignes dans un `AGENTS.md` à la racine de
+l'espace de travail ; OpenCode peut aussi charger des fichiers d'instructions
+imbriqués lorsqu'il explore ces dossiers. Les skills du projet sont découvertes
+dans `.agents/skills/<id-de-skill>/SKILL.md` ou
+`.opencode/skills/<id-de-skill>/SKILL.md`, puis chargées par OpenCode si elles
+sont pertinentes. Le dossier de compatibilité documenté est `.agents` (avec
+un « s ») ; configurez un autre chemin, comme `.agent/skills`, dans le
+paramètre `skills` d'OpenCode. Voir la documentation OpenCode sur les
+[instructions](https://opencode.ai/docs/instructions/) et les
+[skills](https://opencode.ai/docs/skills/).
+
 Si OpenCode fournit des instantanés, dépliez **Fichiers modifiés** sous une
 réponse pour voir le nombre de lignes ajoutées et supprimées. Sélectionnez
 un fichier pour comparer les extraits dans le diff natif de l'éditeur.
@@ -129,6 +141,24 @@ Le bouton d'actualisation permet aussi de les rafraîchir manuellement.
 La suppression est définitive dans OpenCode : elle supprime aussi les
 sous-conversations et interrompt toute exécution en cours. Elle n'annule pas
 les modifications de fichiers déjà effectuées.
+
+Le champ de recherche de l'**Historique** retrouve les conversations par
+titre. Le menu **⋯** permet aussi d'agir sur la conversation sélectionnée :
+- **Bifurquer** la copie dans une nouvelle conversation.
+- **Compacter** demande à OpenCode de résumer son contexte.
+- **Exporter en Markdown** l'ouvre dans un éditeur non enregistré, sans le
+  raisonnement ni les sorties d'outils.
+- **Archiver** la retire de l'historique ; la notification propose
+  **Annuler**.
+
+**Modifier**, sur l'un de vos messages, crée une bifurcation qui s'arrête
+juste avant ce message. Le message et ses fichiers reviennent ensuite dans le
+composeur. La conversation d'origine reste inchangée.
+
+Sous l'état, le chat affiche les jetons et le coût de la conversation. Il
+indique aussi la taille du contexte de la dernière réponse, comparée à la
+limite du modèle. Si le panneau est masqué à la fin d'une réponse, une
+notification permet d'ouvrir la conversation.
 
 Dans un espace de travail multi-dossiers, la commande **OpenCode Prompt GUI:
 choisir le dossier** permet de changer de dossier. L'interface suit la langue
@@ -204,11 +234,13 @@ d'OpenCode ni aucun compte fournisseur ne sont nécessaires.
 GitHub Actions lance `npm test` et `npm run test:e2e` à chaque push et pull
 request. Avant une publication, lancez aussi `npm run test:vsix` sous Linux
 avec une session graphique, VS Code et OpenCode 2.3.2 installés. Ce test
-construit et installe le VSIX dans un profil temporaire, démarre son propre
-service OpenCode et charge son catalogue avant d'ouvrir le panneau. Il vérifie
-la connexion et compare les modèles affichés aux modèles activés par le
-service, sans envoyer de prompt. Il ne
-nécessite pas de compte fournisseur. Utilisez `VSCODE_CLI`,
+construit et installe le VSIX dans un profil temporaire, démarre un service
+OpenCode isolé et un modèle local déterministe, puis envoie un prompt par
+l'extension. Il vérifie que le service transmet au modèle les instructions du
+`AGENTS.md` du workspace, annonce la skill `.agents/skills` et charge son
+contenu après l'appel de l'outil skill. Cela vérifie la découverte et la
+transmission par OpenCode, pas le respect des consignes par un vrai modèle.
+Aucun compte modèle externe ni clé API ne sont nécessaires. Utilisez `VSCODE_CLI`,
 `VSCODE_EXECUTABLE` ou `OPENCODE_EXECUTABLE` si les exécutables ne sont pas
 aux emplacements habituels.
 

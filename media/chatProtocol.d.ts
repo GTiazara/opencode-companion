@@ -16,7 +16,9 @@ export type ChangedFile = { path: string; additions: number; deletions: number; 
 export type Incoming =
   | { type: "ready"; sessionID?: string }
   | { type: "refresh" | "new" }
-  | ({ type: "select" | "delete" | "stop" | "rename" } & Session)
+  | ({ type: "select" | "delete" | "stop" | "rename" | "archive" | "fork" | "compact" | "exportMarkdown" } & Session)
+  | ({ type: "editMessage"; messageID: string } & Session)
+  | { type: "searchSessions"; query: string }
   | ({ type: "retry"; messageID: string } & Session)
   | ({ type: "model"; modelKey: string } & Session)
   | ({ type: "agent"; agentName: string } & Session)
@@ -39,7 +41,9 @@ export type Incoming =
 
 export type Outgoing =
   | { type: "status" | "error"; message: string }
-  | { type: "sessions"; sessions: { id: string; title: string }[]; truncated: boolean }
+  | { type: "sessions"; sessions: { id: string; title: string }[]; truncated: boolean; query?: string }
+  | ({ type: "usage"; tokens: number; cost: number; context?: number; contextLimit?: number; compacting: boolean } & Session)
+  | ({ type: "draft"; text: string } & Session)
   | { type: "agents"; agents: Agent[] }
   | { type: "models"; models: { key: string; name: string; id: string; providerID: string }[] }
   | { type: "modelSelection"; key: string; label: string }
@@ -62,7 +66,7 @@ export type Outgoing =
   | ({ type: "execution"; execution?: Execution; stopping: boolean; canStop: boolean } & Session)
   | ({ type: "sent"; text: string; retry: boolean } & Session)
   | { type: "modelChanged" | "modelChangeFailed" | "agentChanged" | "agentChangeFailed" |
-      "deleteFinished" | "renameFinished" | "sendFailed" | "copied" };
+      "deleteFinished" | "renameFinished" | "sessionActionFinished" | "sendFailed" | "copied" };
 
 export function isIncoming(value: unknown): value is Incoming;
 export function isOutgoing(value: unknown): value is Outgoing;
