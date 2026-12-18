@@ -87,6 +87,11 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     newlineHint: vscode.l10n.t("Shift + Enter for a new line"),
     send: vscode.l10n.t("Send"),
     stop: vscode.l10n.t("Stop"),
+    queue: vscode.l10n.t("Queue"),
+    steer: vscode.l10n.t("Steer"),
+    queuedMessages: vscode.l10n.t("Pending messages"),
+    cancelQueued: vscode.l10n.t("Cancel queued message"),
+    noCommands: vscode.l10n.t("No matching commands."),
     copyMessage: vscode.l10n.t("Copy message"),
     copyCode: vscode.l10n.t("Copy code"),
     copied: vscode.l10n.t("Copied to clipboard"),
@@ -144,6 +149,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <button id="turn-change" class="transcript-button" type="button" hidden></button>
     <div id="copy-status" class="screen-reader-only" role="status"></div>
     <div id="execution" class="execution-line" hidden><span id="execution-status" role="status"></span> <span id="execution-time"></span></div>
+    <section id="inbox" class="inbox" aria-label="${escapeHtml(text.queuedMessages)}" hidden></section>
     <div id="welcome" class="welcome"><div class="welcome-icon" aria-hidden="true">&lt;/&gt;</div><strong>${escapeHtml(text.welcome)}</strong>
     <p>${escapeHtml(text.welcomeDetail)}</p></div>
     <form id="form">
@@ -167,6 +173,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <div class="composer-footer"><span>${escapeHtml(text.sendHint)}<br>${escapeHtml(text.newlineHint)}</span>
     <button id="retry" class="transcript-button" type="button" hidden>${escapeHtml(text.retry)}</button>
     <button id="submit" type="submit">${escapeHtml(text.send)}</button>
+    <button id="steer" type="button" class="transcript-button" hidden>${escapeHtml(text.steer)}</button>
     <button id="stop" type="button" hidden>${escapeHtml(text.stop)}</button></div></form>
     <script nonce="${nonce}">globalThis.chatL10n = ${translations}; globalThis.Prism = { manual: true };</script>
     ${scripts}</body></html>`;

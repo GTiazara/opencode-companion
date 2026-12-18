@@ -47,7 +47,7 @@ class Element {
 function setup(locale = "en") {
   const ids = ["models", "history-menu", "history-button", "history-list", "history-delete-icon",
     "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
-    "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop",
+    "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop", "steer", "inbox",
     "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
     "welcome", "jump", "retry", "turn-change", "copy-status", "attachments", "attachment-status",
     "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions"];
@@ -81,6 +81,7 @@ function setup(locale = "en") {
     toolInput: "Input", toolOutput: "Output", truncated: "Truncated", duration: "Duration: {0}",
     droppedFileTooLarge: "Dropped files must be non-empty and no larger than 1 MB.",
     droppedFileReadFailed: "Could not read the dropped file.",
+    send: "Send", queue: "Queue", steer: "Steer", cancelQueued: "Cancel queued message", noCommands: "No matching commands.",
     invalidUpdate: "Invalid chat update."
   }).map(([key, value]) => [key, translate(value)]));
   let time = 15000;
@@ -147,7 +148,8 @@ test("Stop targets only the active conversation and keeps its partial output", (
   receive({ type: "execution", sessionID: "s2", stopping: false, canStop: true, execution: { state: "running" } });
   assert.equal(elements.stop.hidden, true);
   receive({ type: "execution", sessionID: "s1", stopping: false, canStop: true, execution: { state: "running", started: 3000 } });
-  assert.equal(elements.submit.hidden, true);
+  assert.equal(elements.submit.hidden, false);
+  assert.equal(elements.submit.disabled, true);
   assert.equal(elements["execution-time"].textContent, "Duration: 12 sec");
   advance(1000);
   assert.equal(elements["execution-time"].textContent, "Duration: 13 sec");
@@ -165,6 +167,53 @@ test("Stop targets only the active conversation and keeps its partial output", (
   assert.equal(elements.messages.children[0].children[1].textContent, "Partial");
   advance(1000);
   assert.equal(elements["execution-time"].textContent, "Duration: 13 sec");
+});
+
+test("running turns queue by default, allow steering and show cancellable pending messages", () => {
+  const { elements, receive, posted } = setup();
+  receive({ type: "selected", sessionID: "s1", title: "Conversation" });
+  receive({ type: "inbox", sessionID: "s1", supported: true, items: [] });
+  receive({ type: "execution", sessionID: "s1", stopping: false, canStop: true, execution: { state: "running" } });
+  elements.input.value = "Next";
+  elements.form.requestSubmit();
+  assert.equal(posted.at(-1).delivery, "queue");
+  assert.equal(posted.at(-1).sessionID, "s1");
+  receive({ type: "sent", sessionID: "s1", text: "Next", retry: false });
+  receive({ type: "inbox", sessionID: "s1", supported: true,
+    items: [{ id: "q1", text: "<queued>", delivery: "queue" }] });
+  assert.equal(elements.inbox.hidden, false);
+  assert.equal(elements.inbox.children[0].children[0].textContent, "Queue: <queued>");
+  elements.inbox.children[0].children[1].click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "cancelInbox", sessionID: "s1", inboxID: "q1" });
+  elements.input.value = "Change direction";
+  elements.steer.click();
+  assert.equal(posted.at(-1).delivery, "steer");
+  receive({ type: "selected", sessionID: "s2", title: "Other" });
+  receive({ type: "inbox", sessionID: "s1", supported: true, items: [{ id: "q1", text: "old", delivery: "queue" }] });
+  assert.equal(elements.inbox.hidden, true);
+});
+
+test("deleting the selected conversation clears pending messages", () => {
+  const { elements, receive } = setup();
+  receive({ type: "selected", sessionID: "s1", title: "Conversation" });
+  receive({ type: "inbox", sessionID: "s1", supported: true,
+    items: [{ id: "q1", text: "Pending", delivery: "queue" }] });
+  receive({ type: "deleted", sessionID: "s1" });
+  assert.equal(elements.inbox.hidden, true);
+  assert.equal(elements.inbox.children.length, 0);
+});
+
+test("slash suggestions insert a command and keep its arguments editable", async () => {
+  const { elements, receive, posted } = setup();
+  receive({ type: "selected", sessionID: "s1", title: "Conversation" });
+  elements.input.value = "/rev";
+  elements.input.selectionStart = 4;
+  elements.input.listeners.input();
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.deepEqual({ ...posted.at(-1) }, { type: "searchCommands", query: "rev" });
+  receive({ type: "commandSuggestions", query: "rev", commands: [{ name: "review", description: "Review code" }] });
+  elements["file-suggestions"].children[0].click();
+  assert.equal(elements.input.value, "/review ");
 });
 
 test("reasoning and tools share the transcript in order and stay plain text", () => {

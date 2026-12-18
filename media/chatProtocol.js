@@ -25,7 +25,8 @@
     select: session, delete: session, stop: session, rename: session,
     retry: { ...session, messageID: string }, model: { ...session, modelKey: string },
     agent: { ...session, agentName: string },
-    send: { ...text, attachmentIDs: array(string) },
+    send: { ...text, attachmentIDs: array(string), sessionID: optional(string), delivery: optional(oneOf("queue", "steer")) },
+    searchCommands: { query: string }, cancelInbox: { ...session, inboxID: string },
     copy: text, openLink: { url: string }, openFile: { path: string, line: Number.isInteger },
     attachActive: session, searchFiles: { query: string },
     responseChanges: { ...session, messageID: string },
@@ -45,6 +46,10 @@
     modelSelection: { key: string, label: string },
     agentSelection: { name: string, label: string },
     fileSuggestions: { query: string, paths: array(string) },
+    commandSuggestions: { query: string, commands: array(shape({ name: string, description: optional(string) })) },
+    inbox: { ...session, supported: boolean, items: array(shape({
+      id: string, text: string, delivery: oneOf("queue", "steer")
+    })) },
     attachmentAdded: { id: string, label: string, kind: oneOf("file", "terminal"), source: optional(oneOf("explorer")) },
     attachmentRemoved: { id: string },
     attachmentsCleared: empty, attachmentFailed: empty,

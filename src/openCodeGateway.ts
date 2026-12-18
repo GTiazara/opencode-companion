@@ -33,6 +33,10 @@ export class OpenCodeGateway {
     return this.sdk.agent.list({ location: { directory: this.directory } });
   }
 
+  listCommands() {
+    return this.sdk.command.list({ location: { directory: this.directory } });
+  }
+
   listMessages(sessionID: string, cursor?: string) {
     return this.sdk.message.list(cursor ? { sessionID, cursor } : { sessionID, limit: 100, order: "asc" });
   }
@@ -71,9 +75,14 @@ export class OpenCodeGateway {
   removeSession(sessionID: string) { return this.sdk.session.remove({ sessionID }); }
   renameSession(sessionID: string, title: string) { return this.sdk.session.update({ sessionID, title }); }
   switchAgent(sessionID: string, agent: string) { return this.sdk.session.switchAgent({ sessionID, agent }); }
-  prompt(sessionID: string, text: string, files?: SessionPromptInput["files"]) {
-    return this.sdk.session.prompt(files?.length ? { sessionID, text, files } : { sessionID, text });
+  prompt(sessionID: string, text: string, files?: SessionPromptInput["files"], delivery?: "queue" | "steer") {
+    return this.sdk.session.prompt({ sessionID, text, ...(files?.length ? { files } : {}), ...(delivery ? { delivery } : {}) });
   }
+  command(sessionID: string, name: string, text: string, files?: SessionPromptInput["files"], delivery?: "queue" | "steer") {
+    return this.sdk.session.command({ sessionID, name, text, ...(files?.length ? { files } : {}), ...(delivery ? { delivery } : {}) });
+  }
+  listInbox(sessionID: string) { return this.sdk.session.inbox.list({ sessionID }); }
+  cancelInbox(sessionID: string, inboxID: string) { return this.sdk.session.inbox.cancel({ sessionID, inboxID }); }
   interrupt(sessionID: string) { return this.sdk.session.interrupt({ sessionID }); }
   switchModel(sessionID: string, model: ModelRef) { return this.sdk.session.switchModel({ sessionID, model }); }
   listPermissions(sessionID: string) { return this.sdk.permission.list({ sessionID }); }

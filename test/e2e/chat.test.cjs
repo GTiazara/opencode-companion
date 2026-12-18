@@ -36,6 +36,7 @@ function openCodeFixture() {
   const sessions = [];
   const messages = [];
   const permissions = [];
+  const inbox = [];
   let running = false;
   const agents = [
     { id: "build", name: "Build", description: "Implement changes", mode: "primary", hidden: false },
@@ -67,6 +68,7 @@ function openCodeFixture() {
       case "GET /api/model": return json({ data: models });
       case "GET /api/model/default": return json({ data: model });
       case "GET /api/agent": return json({ data: agents });
+      case "GET /api/command": return json({ data: [{ name: "review", description: "Review changes" }] });
       case "GET /api/session": return json({ data: sessions, cursor: {} });
       case "GET /api/session/active": return json({ data: running ? { [sessionID]: { type: "running" } } : {} });
       case `GET ${sessionPath}`: return json({ data: sessions[0] });
@@ -104,6 +106,12 @@ function openCodeFixture() {
         return;
       }
       case `POST ${sessionPath}/prompt`:
+        if (payload.delivery) {
+          const item = { id: `queue_${inbox.length}`, type: "user", delivery: payload.delivery, payload: { text: payload.text } };
+          inbox.push(item);
+          for (const stream of streams) writeEvent(stream, "session.inbox.enqueued", { sessionID });
+          return json({ data: item });
+        }
         messages.push({
           id: `msg_user_${messages.length}`, type: "user", text: payload.text,
           files: payload.files?.map(file => {
@@ -121,6 +129,18 @@ function openCodeFixture() {
         running = true;
         for (const stream of streams) writeEvent(stream, "session.execution.started", { sessionID });
         return json({ data: {} });
+      case `POST ${sessionPath}/command`: {
+        const item = { id: `queue_${inbox.length}`, type: "user", delivery: payload.delivery,
+          payload: { text: `/${payload.name} ${payload.text}`.trim() } };
+        inbox.push(item);
+        for (const stream of streams) writeEvent(stream, "session.inbox.enqueued", { sessionID });
+        return response.writeHead(204).end();
+      }
+      case `GET ${sessionPath}/inbox`: return json({ data: inbox });
+      case `DELETE ${sessionPath}/inbox/queue_0`:
+        inbox.splice(inbox.findIndex(item => item.id === "queue_0"), 1);
+        for (const stream of streams) writeEvent(stream, "session.inbox.cancelled", { sessionID });
+        return response.writeHead(204).end();
       case `POST ${sessionPath}/interrupt`:
         running = false;
         messages.at(-1).time.completed = Date.now();
@@ -335,6 +355,29 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
 
     const stop = chat.getByRole("button", { name: "Stop" });
     await stop.waitFor();
+    await input.fill("/rev");
+    const commandSuggestion = chat.getByRole("option", { name: /\/review/ });
+    await commandSuggestion.click();
+    await input.fill("/review src");
+    await input.press("Enter");
+    await chat.locator("#inbox").getByText("Queue: /review src", { exact: true }).waitFor();
+    assert.deepEqual(fixture.requests.find(({ route }) => route === `POST ${sessionPath}/command`).payload,
+      { name: "review", text: "src", delivery: "queue" });
+    const inboxRequests = fixture.count(`GET ${sessionPath}/inbox`);
+    await chat.locator("#refresh").click();
+    for (let i = 0; i < 100 && fixture.count(`GET ${sessionPath}/inbox`) <= inboxRequests; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(fixture.count(`GET ${sessionPath}/inbox`) > inboxRequests);
+    await chat.locator("#inbox").getByText("Queue: /review src", { exact: true }).waitFor();
+    await chat.locator("#inbox").getByRole("button", { name: "Cancel queued message" }).click();
+    await chat.locator("#inbox").waitFor({ state: "hidden" });
+    await input.fill("Change direction");
+    await chat.getByRole("button", { name: "Steer", exact: true }).click();
+    await chat.locator("#inbox").getByText("Steer: Change direction", { exact: true }).waitFor();
+    assert.equal(fixture.requests.findLast(({ route }) => route === `POST ${sessionPath}/prompt`).payload.delivery, "steer");
+    await chat.locator("#inbox").getByRole("button", { name: "Cancel queued message" }).click();
+    await chat.locator("#inbox").waitFor({ state: "hidden" });
     const message = { sessionID, assistantMessageID: "msg_answer" };
     fixture.emit("session.status", {
       sessionID, status: { type: "retry", attempt: 2, message: "Rate limited", next: Date.now() + 1000 }
@@ -477,12 +520,10 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await chat.getByRole("button", { name: "Retry last request" }).click();
     await stop.waitFor();
     assert.equal(await input.inputValue(), "Keep this draft");
-    assert.deepEqual(fixture.requests.filter(({ route }) => route === `POST ${sessionPath}/prompt`).map(({ payload }) => payload.text),
+    const normalPrompts = fixture.requests.filter(({ route, payload }) => route === `POST ${sessionPath}/prompt` && !payload.delivery);
+    assert.deepEqual(normalPrompts.map(({ payload }) => payload.text),
       ["Review @src/fixture.ts", "Review @src/fixture.ts"]);
-    assert.deepEqual(
-      fixture.requests.filter(({ route }) => route === `POST ${sessionPath}/prompt`)[1].payload.files,
-      promptRequest.payload.files
-    );
+    assert.deepEqual(normalPrompts[1].payload.files, promptRequest.payload.files);
     await transcript.evaluate(node => { node.scrollTop = 0; });
     const jump = chat.getByRole("button", { name: "Jump to latest" });
     await jump.waitFor();

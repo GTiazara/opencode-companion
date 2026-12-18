@@ -195,6 +195,9 @@ pre { margin: 7px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-fami
 #jump { align-self: center; flex-shrink: 0; }
 .screen-reader-only { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 .execution-line { color: var(--vscode-descriptionForeground); font-size: 0.9em; overflow-wrap: anywhere; }
+.inbox { flex-shrink: 0; max-height: 20%; overflow-y: auto; }
+.inbox-row { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.inbox-row span { flex: 1; min-width: 0; white-space: pre-wrap; }
 .message .execution-line { display: block; margin-top: 7px; }
 .activity { margin-top: 7px; border-left: 2px solid var(--vscode-panel-border); padding-left: 8px; }
 .activity summary { cursor: pointer; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }

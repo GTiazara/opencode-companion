@@ -88,6 +88,12 @@ conserve la réponse partielle. L'état d'exécution est distinct de la connexio
 Dépliez les étapes d'outils pour voir leur activité, ou le bloc de raisonnement
 si le modèle en fournit un. L'arrêt n'annule pas les modifications de fichiers.
 
+Saisissez `/` pour rechercher les commandes OpenCode et les envoyer avec leurs
+arguments. Pendant une réponse, Entrée met le message en attente ;
+**Réorienter** demande à l'agent de changer de direction. Les messages en
+attente apparaissent au-dessus du composeur et peuvent être annulés. Ces
+fonctions nécessitent un service OpenCode compatible.
+
 Les réponses terminées s'affichent en Markdown, avec coloration des blocs
 de code pris en charge. **Copier le message** copie le texte d'origine ;
 **Copier le code** copie uniquement le bloc. Remontez dans l'historique pour
