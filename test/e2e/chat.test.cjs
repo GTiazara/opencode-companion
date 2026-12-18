@@ -241,10 +241,25 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await chat.locator(".attachment-chip").getByText("@explorer-context.txt", { exact: true }).waitFor();
     assert.equal(await input.inputValue(), "");
     await status.getByText("Connected", { exact: true }).waitFor();
+    assert.equal(await status.getAttribute("role"), "status");
+    assert.equal(await chat.locator("#execution-status").getAttribute("role"), "status");
+    assert.equal(await chat.locator("#attachment-status").getAttribute("role"), "status");
+    assert.equal(await chat.locator("#messages").getAttribute("aria-label"), "Conversation");
+    assert.equal(await chat.locator("#attachments").getAttribute("aria-label"), "Attached files");
+    assert.equal(await chat.locator("#attachments").getAttribute("role"), "group");
+    assert.equal(await chat.locator('[role="menu"], [role="menuitem"], [role="listbox"], [role="option"]').count(), 0);
     await chatModels.getByText("fixture / Local test model", { exact: true }).waitFor({ state: "attached" });
     assert.ok(await chat.locator("#form #models").count());
     await chat.locator("#agent-name").getByText("Build", { exact: true }).waitFor();
-    await chat.locator("#history-button").click();
+    const historyButton = chat.locator("#history-button");
+    await historyButton.focus();
+    await window.keyboard.press("Enter");
+    await chat.locator("#history-menu[open]").waitFor();
+    assert.equal(await historyButton.evaluate(element => getComputedStyle(element).outlineWidth), "2px");
+    await window.keyboard.press("Escape");
+    await chat.locator("#history-menu:not([open])").waitFor();
+    assert.equal(await historyButton.evaluate(element => element === document.activeElement), true);
+    await historyButton.click();
     await chat.locator("#history-menu[open]").waitFor();
     await chat.locator("#more-button").press("Enter");
     await chat.locator("#more-menu[open]").waitFor();
@@ -252,17 +267,17 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await agentPicker.click();
     await chat.locator("#agent-menu[open]").waitFor();
     assert.equal(await chat.locator("#more-menu[open]").count(), 0);
-    await chat.locator("#agent-list").getByRole("option", { name: /Plan/ }).click();
+    await chat.locator("#agent-list").getByRole("button", { name: /Plan/ }).click();
     await chat.locator("#form #mode-plan[aria-pressed=true]").waitFor();
     assert.equal(fixture.count("GET /api/session"), 1);
     assert.equal(fixture.count("GET /api/agent"), 1);
     assert.equal(fixture.count("GET /api/model"), 1);
 
     await input.fill("Review @src/fixture");
-    const fileSuggestion = chat.getByRole("option", { name: "src/fixture.ts", exact: true });
+    const fileSuggestion = chat.getByRole("button", { name: "src/fixture.ts", exact: true });
     await fileSuggestion.waitFor();
     const attachButton = chat.locator("#attach-button");
-    const contextMenu = chat.locator("#context-menu [role=menu]");
+    const contextMenu = chat.locator("#context-menu .popover-menu");
     await attachButton.click();
     await fileSuggestion.waitFor({ state: "hidden" });
     await contextMenu.waitFor();
@@ -356,7 +371,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     const stop = chat.getByRole("button", { name: "Stop" });
     await stop.waitFor();
     await input.fill("/rev");
-    const commandSuggestion = chat.getByRole("option", { name: /\/review/ });
+    const commandSuggestion = chat.getByRole("button", { name: /\/review/ });
     await commandSuggestion.click();
     await input.fill("/review src");
     await input.press("Enter");
@@ -484,7 +499,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
     assert.equal(fixture.count("GET /api/session"), listsBeforeHide + 1);
     await chat.locator("#history-button").click();
-    await chat.getByRole("menuitem", { name: "Renamed outside VS Code", exact: true }).click();
+    await chat.getByRole("button", { name: "Renamed outside VS Code", exact: true }).click();
     assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
 
     fixture.models[0].name = "Manually refreshed model";
@@ -494,13 +509,13 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     assert.equal(await input.inputValue(), "Keep this draft");
 
     await chat.locator("#more-button").click();
-    await chat.getByRole("menuitem", { name: "Rename conversation" }).waitFor();
-    await chat.getByRole("menuitem", { name: "Delete selected conversation" }).waitFor();
+    await chat.getByRole("button", { name: "Rename conversation" }).waitFor();
+    await chat.getByRole("button", { name: "Delete selected conversation" }).waitFor();
 
     await chat.locator("#history-button").click();
     const history = chat.locator("#history-list");
-    assert.equal(await history.getByRole("menuitem", { name: /^Delete conversation: / }).count(), 2);
-    const remove = history.getByRole("menuitem", { name: "Delete conversation: Older conversation", exact: true });
+    assert.equal(await history.getByRole("button", { name: /^Delete conversation: / }).count(), 2);
+    const remove = history.getByRole("button", { name: "Delete conversation: Older conversation", exact: true });
     const dialog = window.locator(".monaco-dialog-box");
     const removeRoute = `DELETE /api/session/${otherSessionID}`;
     await remove.press("Enter");
@@ -512,7 +527,7 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await remove.waitFor({ state: "detached" });
     assert.equal(fixture.count(removeRoute), 1);
     assert.equal(fixture.count(`GET /api/session/${otherSessionID}/message`), 0);
-    await history.getByRole("menuitem", { name: "Renamed outside VS Code", exact: true }).waitFor();
+    await history.getByRole("button", { name: "Renamed outside VS Code", exact: true }).waitFor();
     assert.equal(await conversationTitle.textContent(), "Renamed outside VS Code");
     await transcript.locator(".markdown p").getByText(savedAnswer, { exact: true }).waitFor();
     await input.press("Escape");
@@ -533,6 +548,22 @@ test("the chat accepts Explorer and system file drops, restores and stops a turn
     await jump.click();
     assert.ok(await transcript.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop <= 24));
 
+    const benchmarkMessages = Array.from({ length: 1000 }, (_, index) => index % 2 === 0
+      ? { id: `perf_user_${index}`, role: "user", text: `Review update ${index}: preserve the current behavior.` }
+      : { id: `perf_assistant_${index}`, role: "assistant", parts: [{
+        type: "text", ordinal: 0, text: `Update ${index}: **verified behavior** remains unchanged.`, complete: true
+      }] });
+    const renderSnapshot = messages => transcript.evaluate((_, items) => {
+      const start = performance.now();
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "messages", sessionID: "ses_fixture", messages: items, changeIDs: [] }
+      }));
+      return performance.now() - start;
+    }, messages);
+    const renderTime = await renderSnapshot(benchmarkMessages);
+    const refreshTime = await renderSnapshot(benchmarkMessages);
+    t.diagnostic(`Rendered 1,000 transcript messages in ${renderTime.toFixed(2)} ms; refreshed in ${refreshTime.toFixed(2)} ms.`);
+    assert.ok(await transcript.locator("article").count() >= benchmarkMessages.length);
     assert.equal(await alert.textContent(), "");
   } catch (error) {
     t.diagnostic(`OpenCode fixture requests: ${JSON.stringify(fixture.requests)}`);

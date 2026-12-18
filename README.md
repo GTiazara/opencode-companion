@@ -37,8 +37,11 @@ opencode service status
 ```
 
 If `opencode` is not found, check your `PATH` and restart the editor.
-If the version is 1.x, install v2. The API is experimental: only service
-version 2.3.2 has been tested with the official 2.3.2 client.
+If the version is 1.x, install v2. The API is experimental. The earliest
+verified compatible service is OpenCode 2.0.0: its basic smoke test passed on
+VS Code 1.151.0 and VSCodium 1.143.7. The full optional-API test passed with
+OpenCode 2.3.2 and VS Code 1.151.0; the basic test also passed with OpenCode
+2.6.3 and VS Code 1.151.0. Other combinations are not verified.
 
 If the service is stopped, start it in the same terminal and check its status:
 
@@ -171,6 +174,9 @@ approving it.
 - Terminal capture requires shell integration and can only attach output from
   a command started after capture is requested.
 - Model variants and interactive forms are not yet supported.
+- Keyboard navigation and visible focus have been checked in VS Code with the
+  Dark Modern, Light Modern and High Contrast themes. This is not a screen-reader
+  audit or a WCAG conformance claim.
 - Completed responses render safe Markdown with highlighting for supported
   code languages. A listed model may require provider authentication.
 - Dragging files from the VS Code Explorer directly into the chat webview is
@@ -202,14 +208,21 @@ npm test
 npm run package
 ```
 
-Before release, run `npm run test:vsix` on a graphical Linux desktop with
-VS Code and OpenCode 2.3.2 installed. The test installs the VSIX in a temporary
-profile, starts an isolated OpenCode service and a deterministic local model
-fixture, then sends a prompt through the extension. It verifies that the
-service sends the workspace's `AGENTS.md` instructions to the model, advertises
-the `.agents/skills` skill and loads its contents after the skill tool is
-called. This checks OpenCode's discovery and delivery, not whether a real model
-follows the instructions. No external model account or API key is needed.
+Before release, run `npm run test:vsix` on a graphical desktop with VS Code and
+OpenCode installed. The `basic` profile checks service discovery, model listing
+and a prompt. The default `full` profile installs the VSIX in a temporary
+profile, starts an isolated OpenCode service and deterministic local model
+fixture, and verifies project-specific `AGENTS.md` and `.agents/skills`
+discovery and isolation across two workspaces, token usage, manual compaction,
+and completion notification while the chat view is hidden. The full profile
+was verified on Windows with OpenCode 2.3.2 and VS Code 1.151.0. This checks
+OpenCode's discovery and delivery, not whether a real model follows the
+instructions. No external model account or API key is needed.
+The default `full` profile checks optional APIs. For the basic connection,
+model-listing and prompt path, set `OPENCODE_TEST_PROFILE=basic` and
+`OPENCODE_VERSION` to the exact server version. Set `VSCODE_CLI` and
+`VSCODE_EXECUTABLE` to the editor's CLI and executable (for example, VSCodium's
+`codium.cmd` and `VSCodium.exe`); `OPENCODE_EXECUTABLE` selects the OpenCode CLI.
 
 Install the resulting `.vsix` in VSCodium using **Extensions: Install from
 VSIX...** in the Command Palette. To start a development window, open this

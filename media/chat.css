@@ -16,9 +16,10 @@ button, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: 0.55; }
 button:focus-visible, select:focus-visible, textarea:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
+  outline: 2px solid var(--vscode-focusBorder, Highlight);
   outline-offset: 2px;
 }
+summary:focus-visible { outline: 2px solid var(--vscode-focusBorder, Highlight); outline-offset: 2px; }
 header { flex-shrink: 0; }
 .heading, .actions, .composer-footer { display: flex; align-items: center; }
 .heading { justify-content: space-between; gap: 8px; margin-bottom: 8px; }
@@ -110,7 +111,7 @@ header { flex-shrink: 0; }
   text-align: left;
   overflow-wrap: anywhere;
 }
-.menu-item:hover:not(:disabled), .menu-item[aria-selected="true"] {
+.menu-item:hover:not(:disabled), .menu-item[aria-selected="true"], .agent-option[aria-pressed="true"] {
   background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground));
   color: var(--vscode-menu-selectionForeground, var(--vscode-foreground));
 }
@@ -238,7 +239,11 @@ form {
   border-radius: 10px;
   background: var(--vscode-input-background);
 }
-form:focus-within { border-color: var(--vscode-focusBorder); }
+form:focus-within {
+  border-color: var(--vscode-focusBorder);
+  outline: 2px solid var(--vscode-focusBorder, Highlight);
+  outline-offset: 2px;
+}
 .composer-context { display: flex; align-items: center; gap: 7px; min-height: 28px; }
 .composer-context .icon-button { width: 26px; height: 26px; font-size: 17px; }
 #context-menu { position: static; }
@@ -328,3 +333,9 @@ textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
 .composer-footer { gap: 8px; flex-wrap: wrap; justify-content: space-between; margin-top: 6px; }
 .composer-footer span { color: var(--vscode-descriptionForeground); font-size: 0.85em; line-height: 1.4; }
 .notice { line-height: 1.5; }
+
+@media (forced-colors: active) {
+  button:focus-visible, summary:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline-color: Highlight;
+  }
+}

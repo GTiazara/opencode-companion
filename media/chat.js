@@ -194,7 +194,6 @@
       const option = document.createElement("button");
       option.type = "button";
       option.className = "menu-item";
-      option.setAttribute("role", "menuitem");
       option.textContent = session.title;
       option.addEventListener("click", () => {
         if (isBusy()) return;
@@ -206,7 +205,6 @@
       remove.type = "button";
       remove.className = "icon-button history-delete";
       remove.disabled = isBusy();
-      remove.setAttribute("role", "menuitem");
       remove.title = text.deleteFromHistory.replace("{0}", () => session.title);
       remove.setAttribute("aria-label", remove.title);
       remove.append(historyDeleteIcon.content.cloneNode(true));
@@ -270,8 +268,7 @@
       const option = document.createElement("button");
       option.type = "button";
       option.className = "menu-item agent-option";
-      option.setAttribute("role", "option");
-      option.setAttribute("aria-selected", String(agent.name === selectedAgent));
+      option.setAttribute("aria-pressed", String(agent.name === selectedAgent));
       const name = document.createElement("span");
       name.textContent = agent.label;
       option.append(name);
@@ -451,13 +448,39 @@
     container.append(heading, pre(value.length > 4000 ? `${value.slice(0, 4000)}\n${text.truncated}` : value));
   }
 
+  function samePart(left, right) {
+    if (left.type !== right.type) return false;
+    if (left.type === "tool") {
+      return left.id === right.id && left.name === right.name && left.state === right.state &&
+        left.input === right.input && left.output === right.output && left.error === right.error;
+    }
+    return left.ordinal === right.ordinal && left.text === right.text && left.complete === right.complete;
+  }
+
+  function sameItem(left, right) {
+    if (left.role !== right.role || left.id !== right.id) return false;
+    if (left.role === "user") return left.text === right.text;
+    if (left.duration !== right.duration || left.parts.size !== right.parts.size) return false;
+    for (const [key, part] of left.parts) {
+      const current = right.parts.get(key);
+      if (!current || !samePart(part, current)) return false;
+    }
+    return true;
+  }
+
   function renderItem(item) {
     let view = views.get(item.id);
+    if (view?.item && view.hasChanges === changeIDs.has(item.id) && sameItem(view.item, item)) {
+      view.item = item;
+      return view.article;
+    }
     if (!view) {
       const article = bubble(item.role);
       view = { article, label: article.children[0], markdown: new Map(), details: new Map() };
       views.set(item.id, view);
     }
+    view.item = item;
+    view.hasChanges = changeIDs.has(item.id);
     if (item.role === "user") {
       if (view.edit) editButtons.delete(view.edit);
       view.edit = document.createElement("button");
@@ -535,12 +558,21 @@
     transcript = mergeSnapshot(transcript, items);
     for (const id of views.keys()) {
       if (!transcript.has(id)) {
+        const article = views.get(id).article;
+        if (article.parentNode === messages) messages.removeChild(article);
         views.delete(id);
         loadedChanges.delete(id);
       }
     }
     dirty.clear();
-    messages.replaceChildren(...Array.from(transcript.values(), renderItem));
+    let index = 0;
+    for (const item of transcript.values()) {
+      const article = renderItem(item);
+      const current = messages.children[index];
+      if (current !== article) messages.insertBefore(article, current ?? null);
+      index++;
+    }
+    while (messages.children.length > index) messages.removeChild(messages.children[index]);
     updateEmptyState();
     updateScroll(top);
   }
@@ -1029,7 +1061,6 @@
           const option = document.createElement("button");
           option.type = "button";
           option.className = "menu-item";
-          option.setAttribute("role", "option");
           option.textContent = path;
           option.addEventListener("click", () => chooseWorkspaceFile(path));
           fileSuggestions.append(option);
@@ -1048,7 +1079,6 @@
         const option = document.createElement("button");
         option.type = "button";
         option.className = "menu-item";
-        option.setAttribute("role", "option");
         option.textContent = `/${command.name}`;
         if (command.description) {
           const description = document.createElement("small");

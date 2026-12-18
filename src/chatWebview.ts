@@ -79,6 +79,9 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     plan: vscode.l10n.t("Plan"),
     agentMode: vscode.l10n.t("Agent mode"),
     permissions: vscode.l10n.t("Permissions"),
+    conversation: vscode.l10n.t("Conversation"),
+    conversationHistory: vscode.l10n.t("Conversation history"),
+    attachedFiles: vscode.l10n.t("Attached files"),
     welcome: vscode.l10n.t("Ready to help"),
     welcomeDetail: vscode.l10n.t("Ask a question, explore your code, or describe a task."),
     message: vscode.l10n.t("Message"),
@@ -141,7 +144,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <div class="actions">
     <details id="history-menu" class="popover" name="chat-menu"><summary id="history-button" class="icon-button" title="${escapeHtml(text.history)}" aria-label="${escapeHtml(text.history)}">
     <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></summary>
-    <div class="popover-menu history-list" role="menu">
+    <div class="popover-menu history-list" role="group" aria-label="${escapeHtml(text.conversationHistory)}">
     <input id="history-search" class="history-search" type="search" aria-label="${escapeHtml(text.searchHistory)}" placeholder="${escapeHtml(text.searchHistory)}">
     <div id="history-list">
     <div id="history-note" class="history-note" hidden>${escapeHtml(text.historyLimit)}</div></div></div></details>
@@ -150,20 +153,20 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>
     <button id="refresh" type="button" class="icon-button" title="${escapeHtml(text.refresh)}" aria-label="${escapeHtml(text.refreshShort)}">&#x21bb;</button>
     <details id="more-menu" class="popover" name="chat-menu"><summary id="more-button" class="icon-button" title="${escapeHtml(text.more)}" aria-label="${escapeHtml(text.more)}">&#x22ef;</summary>
-    <div class="popover-menu" role="menu">
-    <button id="rename" class="menu-item" role="menuitem" disabled>${escapeHtml(text.rename)}</button>
-    <button id="fork" class="menu-item" role="menuitem" disabled>${escapeHtml(text.fork)}</button>
-    <button id="compact" class="menu-item" role="menuitem" disabled>${escapeHtml(text.compact)}</button>
-    <button id="export" class="menu-item" role="menuitem" disabled>${escapeHtml(text.exportMarkdown)}</button>
-    <button id="archive" class="menu-item" role="menuitem" disabled>${escapeHtml(text.archive)}</button>
-    <button id="delete" class="menu-item" role="menuitem" disabled>${escapeHtml(text.deleteConversation)}</button>
+    <div class="popover-menu">
+    <button id="rename" class="menu-item" disabled>${escapeHtml(text.rename)}</button>
+    <button id="fork" class="menu-item" disabled>${escapeHtml(text.fork)}</button>
+    <button id="compact" class="menu-item" disabled>${escapeHtml(text.compact)}</button>
+    <button id="export" class="menu-item" disabled>${escapeHtml(text.exportMarkdown)}</button>
+    <button id="archive" class="menu-item" disabled>${escapeHtml(text.archive)}</button>
+    <button id="delete" class="menu-item" disabled>${escapeHtml(text.deleteConversation)}</button>
     </div></details></div></div>
     <div class="toolbar-row"><details id="agent-menu" class="agent-menu" name="chat-menu">
     <summary id="agent-picker" class="agent-picker" title="${escapeHtml(text.agent)}" aria-label="${escapeHtml(text.agent)}">
     <span class="agent-icon" aria-hidden="true">&#x2726;</span><span id="agent-name">${escapeHtml(text.loadingAgents)}</span><span class="agent-chevron" aria-hidden="true">&#x2304;</span></summary>
-    <div id="agent-list" class="popover-menu" role="listbox" aria-label="${escapeHtml(text.agent)}"></div></details></div></header>
+    <div id="agent-list" class="popover-menu" role="group" aria-label="${escapeHtml(text.agent)}"></div></details></div></header>
     <div id="error" role="alert"></div><section id="permissions" aria-label="${escapeHtml(text.permissions)}"></section>
-    <main id="messages" aria-live="polite" tabindex="-1"></main>
+    <main id="messages" aria-label="${escapeHtml(text.conversation)}" tabindex="-1"></main>
     <button id="jump" class="transcript-button" type="button" hidden>${escapeHtml(text.jump)}</button>
     <button id="turn-change" class="transcript-button" type="button" hidden></button>
     <div id="copy-status" class="screen-reader-only" role="status"></div>
@@ -174,16 +177,16 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <form id="form">
     <div class="composer-context">
     <details id="context-menu" class="popover" name="chat-menu"><summary id="attach-button" class="icon-button" title="${escapeHtml(text.addContext)}" aria-label="${escapeHtml(text.addContext)}">&#xFF0B;</summary>
-    <div class="popover-menu" role="menu">
-    <button id="attach-active" type="button" class="menu-item" role="menuitem">${escapeHtml(text.addActiveFile)}</button>
-    <button id="attach-files" type="button" class="menu-item" role="menuitem">${escapeHtml(text.addFiles)}</button>
-    <button id="attach-terminal" type="button" class="menu-item" role="menuitem">${escapeHtml(text.addTerminal)}</button>
+    <div class="popover-menu">
+    <button id="attach-active" type="button" class="menu-item">${escapeHtml(text.addActiveFile)}</button>
+    <button id="attach-files" type="button" class="menu-item">${escapeHtml(text.addFiles)}</button>
+    <button id="attach-terminal" type="button" class="menu-item">${escapeHtml(text.addTerminal)}</button>
     </div></details><input id="file-picker" type="file" multiple hidden>
     <span class="attachment-hint"><span class="idle-drop-hint">${escapeHtml(text.dropFiles)}</span><span class="drop-hint">${escapeHtml(text.releaseFiles)}</span></span>
     </div>
-    <div id="attachments" class="attachments" aria-label="${escapeHtml(text.addContext)}"></div>
+    <div id="attachments" class="attachments" role="group" aria-label="${escapeHtml(text.attachedFiles)}"></div>
     <div id="attachment-status" class="attachment-status" role="status" hidden></div>
-    <div id="file-suggestions" class="file-suggestions" role="listbox" aria-label="${escapeHtml(text.fileSearch)}" hidden></div>
+    <div id="file-suggestions" class="file-suggestions" role="group" aria-label="${escapeHtml(text.fileSearch)}" hidden></div>
     <textarea id="input" aria-label="${escapeHtml(text.message)}" placeholder="${escapeHtml(text.placeholder)}" rows="3" required></textarea>
     <div class="composer-options"><div class="agent-modes" role="group" aria-label="${escapeHtml(text.agentMode)}">
     <button id="mode-build" class="transcript-button" type="button" aria-pressed="false" hidden>${escapeHtml(text.build)}</button>

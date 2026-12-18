@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- Improve keyboard focus visibility and accessible names across chat controls.
+- Keep project instructions, skills and conversation history isolated by workspace.
+- Prevent stale transcript refreshes from replacing newer messages after reconnecting.
+- Reduce unchanged 1,000-message transcript refresh time from 107.60 ms to 5.50 ms in the final measured VS Code run.
+- Verify OpenCode 2.0.0 basic chat on VS Code and VSCodium, and compaction, usage, project isolation and hidden-panel notifications on OpenCode 2.3.2.
+
 ## 0.9.0
 
 - Search the history and archive conversations, with undo.

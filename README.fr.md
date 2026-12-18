@@ -37,8 +37,12 @@ opencode service status
 ```
 
 Si `opencode` est introuvable, vérifiez le `PATH` et relancez l'éditeur.
-Si la version est 1.x, installez la v2. L'API est expérimentale : seule la
-version 2.3.2 du service a été testée avec le client officiel 2.3.2.
+Si la version est 1.x, installez la v2. L'API est expérimentale. Le premier
+service compatible vérifié est OpenCode 2.0.0 : le test de base a réussi avec
+VS Code 1.151.0 et VSCodium 1.143.7. Le test complet des API facultatives a
+réussi avec OpenCode 2.3.2 et VS Code 1.151.0 ; le test de base a aussi réussi
+avec OpenCode 2.6.3 et VS Code 1.151.0. Les autres combinaisons ne sont pas
+vérifiées.
 
 Si le service est arrêté, démarrez-le dans ce même terminal et vérifiez son état :
 
@@ -190,6 +194,9 @@ d'autorisation.
   sortie d’une commande lancée après la demande de capture.
 - Les variantes de modèle et les formulaires interactifs ne sont pas encore
   pris en charge.
+- La navigation au clavier et le focus visible ont été vérifiés dans VS Code
+  avec les thèmes Dark Modern, Light Modern et High Contrast. Ce n'est ni un
+  audit avec lecteur d'écran ni une déclaration de conformité WCAG.
 - Les réponses terminées sont rendues en Markdown sûr avec coloration des
   langages de code pris en charge. Un modèle présent dans la liste peut
   nécessiter une authentification auprès de son fournisseur.
@@ -232,17 +239,25 @@ de l'éditeur et le serveur local sont réservés au test : aucune installation
 d'OpenCode ni aucun compte fournisseur ne sont nécessaires.
 
 GitHub Actions lance `npm test` et `npm run test:e2e` à chaque push et pull
-request. Avant une publication, lancez aussi `npm run test:vsix` sous Linux
-avec une session graphique, VS Code et OpenCode 2.3.2 installés. Ce test
-construit et installe le VSIX dans un profil temporaire, démarre un service
-OpenCode isolé et un modèle local déterministe, puis envoie un prompt par
-l'extension. Il vérifie que le service transmet au modèle les instructions du
-`AGENTS.md` du workspace, annonce la skill `.agents/skills` et charge son
-contenu après l'appel de l'outil skill. Cela vérifie la découverte et la
-transmission par OpenCode, pas le respect des consignes par un vrai modèle.
-Aucun compte modèle externe ni clé API ne sont nécessaires. Utilisez `VSCODE_CLI`,
-`VSCODE_EXECUTABLE` ou `OPENCODE_EXECUTABLE` si les exécutables ne sont pas
-aux emplacements habituels.
+request. Avant une publication, lancez aussi `npm run test:vsix` sur un poste
+avec interface graphique, VS Code et OpenCode installés. Le profil `basic`
+vérifie la découverte du service, la liste des modèles et l'envoi d'un prompt.
+Le profil `full` (par défaut) construit et installe le VSIX dans un profil
+temporaire, démarre un service OpenCode isolé et un modèle local déterministe,
+puis vérifie la découverte et l'isolation des `AGENTS.md` et skills
+`.agents/skills` de deux workspaces, l'usage des jetons, une compaction
+manuelle et la notification de fin quand le panneau est masqué. Le profil
+complet a été vérifié sous Windows avec OpenCode 2.3.2 et VS Code 1.151.0.
+Cela vérifie la découverte et la transmission par OpenCode, pas le respect des
+consignes par un vrai modèle. Aucun compte modèle externe ni clé API ne sont
+nécessaires. Utilisez `VSCODE_CLI`, `VSCODE_EXECUTABLE` ou
+`OPENCODE_EXECUTABLE` si les exécutables ne sont pas aux emplacements habituels.
+Le profil `full`, utilisé par défaut, vérifie les API facultatives. Pour ne
+vérifier que la connexion, la liste des modèles et l'envoi d'un prompt, définissez
+`OPENCODE_TEST_PROFILE=basic` et `OPENCODE_VERSION` à la version exacte du
+service. Définissez `VSCODE_CLI` et `VSCODE_EXECUTABLE` vers le CLI et
+l'exécutable de l'éditeur (par exemple `codium.cmd` et `VSCodium.exe`) ;
+`OPENCODE_EXECUTABLE` choisit le CLI OpenCode.
 
 Le fichier `.vsix` produit peut être installé dans VS Code ou VSCodium depuis
 la palette : **Extensions: Install from VSIX...**. Pour lancer une fenêtre de
