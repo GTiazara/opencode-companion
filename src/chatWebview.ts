@@ -110,6 +110,13 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     plan: vscode.l10n.t("Plan"),
     agentMode: vscode.l10n.t("Agent mode"),
     permissions: vscode.l10n.t("Permissions"),
+    agentQuestions: vscode.l10n.t("Questions from the agent"),
+    submitAnswers: vscode.l10n.t("Submit answers"),
+    cancelQuestion: vscode.l10n.t("Cancel question"),
+    required: vscode.l10n.t("Required"),
+    customAnswer: vscode.l10n.t("Other"),
+    selectAtLeast: vscode.l10n.t("Select at least {0} options.", "{0}"),
+    selectAtMost: vscode.l10n.t("Select at most {0} options.", "{0}"),
     conversation: vscode.l10n.t("Conversation"),
     conversationHistory: vscode.l10n.t("Conversation history"),
     attachedFiles: vscode.l10n.t("Attached files"),
@@ -202,6 +209,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <span class="agent-icon" aria-hidden="true">&#x2726;</span><span id="agent-name">${escapeHtml(text.loadingAgents)}</span><span class="agent-chevron" aria-hidden="true">&#x2304;</span></summary>
     <div id="agent-list" class="popover-menu" role="group" aria-label="${escapeHtml(text.agent)}"></div></details></div></header>
     <div id="error" role="alert"></div><section id="permissions" aria-label="${escapeHtml(text.permissions)}"></section>
+    <section id="forms" aria-label="${escapeHtml(text.agentQuestions)}"></section>
     <main id="messages" aria-label="${escapeHtml(text.conversation)}" tabindex="-1"></main>
     <button id="jump" class="transcript-button" type="button" hidden>${escapeHtml(text.jump)}</button>
     <button id="turn-change" class="transcript-button" type="button" hidden></button>

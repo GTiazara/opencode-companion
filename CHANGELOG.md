@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0
+
+- Ask and answer structured questions from the agent in the chat, including supported field types, conditional fields, validation, and cancellation.
+- Restore pending questions when reopening or reconnecting to a conversation, and keep form replies scoped to the selected conversation.
+- Keep chat usable with OpenCode services that do not provide the session form API.
+
 ## 0.10.0
 
 - Review complete before/after diffs and a cumulative file tree for the whole conversation, with status and added/removed line counts.

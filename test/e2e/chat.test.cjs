@@ -97,6 +97,7 @@ function openCodeFixture() {
   const sessions = [];
   const messages = [];
   const permissions = [];
+  const forms = [];
   const inbox = [];
   let running = false;
   let missingDiff = 2;
@@ -235,8 +236,19 @@ function openCodeFixture() {
       case `GET ${sessionPath}/message`:
         return json({ data: url.searchParams.get("order") === "desc" ? [...messages].reverse() : messages, cursor: {} });
       case `GET ${sessionPath}/permission`: return json({ data: permissions });
+      case `GET ${sessionPath}/form`: return json({ data: forms });
       case `POST ${replyPath}`:
         permissions.length = 0;
+        response.writeHead(204).end();
+        return;
+      case `POST ${sessionPath}/form/agent_question/reply`:
+        forms.splice(0, forms.length);
+        for (const stream of streams) writeEvent(stream, "form.replied", { id: "agent_question", sessionID, answer: payload.answer });
+        response.writeHead(204).end();
+        return;
+      case `DELETE ${sessionPath}/form/reconnect_question`:
+        forms.splice(0, forms.length);
+        for (const stream of streams) writeEvent(stream, "form.cancelled", { id: "reconnect_question", sessionID });
         response.writeHead(204).end();
         return;
       case "GET /api/event":
@@ -250,7 +262,7 @@ function openCodeFixture() {
     }
   });
   return {
-    server, requests, sessions, models, messages, permissions,
+    server, requests, sessions, models, messages, permissions, forms,
     emit(type, data) {
       for (const stream of streams) writeEvent(stream, type, data);
     },
@@ -458,6 +470,57 @@ test("chat handles file drops, interruption, cumulative review across conversati
       { route: `POST ${replyPath}`, payload: { decision: "reject" } }
     ]);
 
+    const agentForm = { id: "agent_question", sessionID, title: "Choose an approach", fields: [
+      { key: "approach", type: "string", title: "Approach", required: true,
+        options: [{ value: "safe", label: "Safe" }, { value: "fast", label: "Fast" }] },
+      { key: "rounds", type: "integer", title: "Rounds", required: true, minimum: 1, maximum: 3, default: 2 },
+      { key: "includeDocs", type: "boolean", title: "Include documentation", default: false },
+      { key: "docs", type: "string", title: "Documentation focus", required: true,
+        when: [{ key: "includeDocs", op: "eq", value: true }] },
+      { key: "unused", type: "string", title: "Unused detail", required: true,
+        when: [{ key: "approach", op: "eq", value: "fast" }] },
+      { key: "topics", type: "multiselect", title: "Topics", required: true, minItems: 1, maxItems: 3, custom: true,
+        options: [{ value: "tests", label: "Tests" }, { value: "docs", label: "Docs" }] }
+    ] };
+    fixture.forms.push(agentForm);
+    fixture.emit("form.created", { form: agentForm });
+    const question = chat.locator("#forms .agent-question").filter({ hasText: "Choose an approach" });
+    await question.waitFor();
+    await question.getByLabel("Approach").selectOption("safe");
+    await question.getByLabel("Rounds").fill("2");
+    const includeDocs = question.getByLabel("Include documentation");
+    assert.equal(await question.locator('.agent-question-field[data-key="docs"]').isVisible(), false);
+    assert.equal(await question.locator('.agent-question-field[data-key="unused"]').isVisible(), false);
+    await includeDocs.check();
+    assert.equal(await question.locator('.agent-question-field[data-key="docs"]').isVisible(), true);
+    assert.equal(await question.locator('.agent-question-field[data-key="unused"]').isVisible(), false);
+    await question.getByLabel("Documentation focus").fill("getting started");
+    await question.getByRole("button", { name: "Submit answers" }).click();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(fixture.count(`POST ${sessionPath}/form/agent_question/reply`), 0);
+    assert.equal(await question.isVisible(), true);
+    await question.getByLabel(/Topics.*Other/).waitFor();
+    await question.getByLabel("Docs", { exact: true }).check();
+    await question.locator('input[data-custom-for="topics"]').fill("release");
+    const formListCount = fixture.count(`GET ${sessionPath}/form`);
+    fixture.emit("form.created", { form: agentForm });
+    for (let i = 0; i < 100 && fixture.count(`GET ${sessionPath}/form`) <= formListCount; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(await question.getByLabel("Approach").inputValue(), "safe");
+    assert.equal(await question.getByLabel("Rounds").inputValue(), "2");
+    assert.equal(await question.getByLabel("Documentation focus").inputValue(), "getting started");
+    assert.equal(await question.locator('input[data-custom-for="topics"]').inputValue(), "release");
+    assert.equal(await question.getByLabel("Docs", { exact: true }).isChecked(), true);
+    await question.getByRole("button", { name: "Submit answers" }).click();
+    await question.waitFor({ state: "detached" });
+    assert.deepEqual(fixture.requests.find(({ route }) => route === `POST ${sessionPath}/form/agent_question/reply`), {
+      route: `POST ${sessionPath}/form/agent_question/reply`, payload: { answer: {
+        approach: "safe", rounds: 2, includeDocs: true, docs: "getting started", topics: ["docs", "release"]
+      } }
+    });
+
     const stop = chat.getByRole("button", { name: "Stop" });
     await stop.waitFor();
     await input.fill("/rev");
@@ -509,6 +572,9 @@ test("chat handles file drops, interruption, cumulative review across conversati
     }), "tool summaries use the active editor theme");
     fixture.emit("session.text.delta", { ...message, ordinal: 0, delta: partialAnswer });
     await transcript.getByText(partialAnswer, { exact: true }).waitFor();
+    fixture.forms.push({ id: "reconnect_question", sessionID, title: "Resume the pending question", fields: [{
+      key: "note", type: "string", title: "Note", required: true
+    }] });
     fixture.disconnect();
     await status.getByText("Disconnected - retrying in 3 seconds", { exact: true }).waitFor();
     fixture.messages.push({
@@ -518,6 +584,10 @@ test("chat handles file drops, interruption, cumulative review across conversati
     });
     await status.getByText("Connected", { exact: true }).waitFor();
     await transcript.getByText(savedAnswer, { exact: true }).waitFor();
+    const restoredQuestion = chat.locator("#forms .agent-question").filter({ hasText: "Resume the pending question" });
+    await restoredQuestion.waitFor();
+    await restoredQuestion.getByRole("button", { name: "Cancel question" }).click();
+    await restoredQuestion.waitFor({ state: "detached" });
     assert.equal(await transcript.getByText(savedAnswer, { exact: true }).count(), 1);
     await transcript.getByText("read — Succeeded", { exact: true }).waitFor();
     await chat.locator("#execution-time").getByText(/^Duration:/).waitFor();

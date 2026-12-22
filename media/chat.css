@@ -319,6 +319,28 @@ select {
   background: var(--vscode-button-background);
 }
 #permissions button { margin: 8px 6px 0 0; }
+#forms { flex-shrink: 0; max-height: 45%; overflow-y: auto; }
+.agent-question { margin: 8px 0; padding: 12px; border: 1px solid var(--vscode-focusBorder); border-radius: 8px; background: var(--vscode-editor-background); }
+.agent-question-pending { opacity: 0.7; }
+.agent-question > strong { display: block; margin-bottom: 10px; }
+.agent-question-field { margin: 10px 0; }
+.agent-question-label { display: block; margin-bottom: 4px; font-weight: 600; }
+.agent-question-description { margin: 2px 0 5px; color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+.agent-question-field > input:not([type=checkbox]), .agent-question-field > select, .agent-question-field > input[data-custom-for] {
+  width: 100%; padding: 6px; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px;
+}
+.agent-question-field > input[data-custom-for] { margin-top: 5px; }
+.agent-question-field > input[type=checkbox] { margin: 5px; }
+.agent-question-choice { display: block; margin: 5px 0; }
+.agent-question-choice input { margin-right: 7px; }
+.required-mark { color: var(--vscode-errorForeground); font-size: 0.85em; font-weight: normal; }
+.agent-question-actions { display: flex; gap: 7px; margin-top: 12px; }
+.agent-question-actions button { padding: 6px 10px; border: 0; border-radius: 5px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+.agent-question-actions button:disabled { opacity: 0.6; cursor: default; }
+.agent-question-actions .agent-question-cancel { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
+.agent-question-link { color: var(--vscode-textLink-foreground); background: none; border: 0; text-align: left; cursor: pointer; }
+#forms:empty { display: none; }
 #permissions button:hover, #submit:hover:not(:disabled), #stop:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
 #messages { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 2px 1px; }
 .message { margin: 0 0 12px; padding: 11px 12px; border-radius: 9px; line-height: 1.5; }

@@ -290,6 +290,8 @@ test("registers a sidebar view, focuses it from the command, and disposes its ch
   assert.match(view.webview.html, /<html lang="fr">/);
   assert.match(view.webview.html, />Prêt à vous aider</);
   assert.match(view.webview.html, /"allowOnce":"Autoriser une fois"/);
+  assert.match(view.webview.html, /"submitAnswers":"Envoyer les réponses"/);
+  assert.match(view.webview.html, /"cancelQuestion":"Annuler la question"/);
   const originalNewConversation = translations["New conversation"];
   translations["New conversation"] = '"</script><img src=x>';
   await provider.render(view);
@@ -321,6 +323,7 @@ function stubConnection(t, chat, listSessions, active = async () => ({})) {
       session: {
         list: listSessions, active,
         inbox: { list: async () => [] },
+        form: { list: async () => [], reply: async () => {}, cancel: async () => {} },
         create: async input => {
           createdSessions.push(input);
           return { id: "created", title: "Created", agent: input.agent };
@@ -1285,6 +1288,64 @@ test("an untrusted workspace can read history but cannot mutate an OpenCode sess
   assert.equal(mutate.mock.callCount(), 0);
   assert.equal(dialogs.length, 0);
   assert.ok(posted.some(message => message.type === "deleteFinished"));
+});
+
+test("interactive agent forms are restored per conversation and their answers use the form API", async t => {
+  const { provider, posted, dispose } = setup();
+  t.after(dispose);
+  const form = { id: "form-1", sessionID: session.id, title: "Choose a plan", fields: [
+    { key: "plan", type: "string", title: "Plan", required: true,
+      options: [{ value: "safe", label: "Safe" }, { value: "fast", label: "Fast" }] },
+    { key: "topics", type: "multiselect", title: "Topics", required: true,
+      options: [{ value: "tests", label: "Tests" }] },
+    { key: "docs", type: "string", title: "Docs", required: true,
+      when: [{ key: "plan", op: "eq", value: "fast" }] }
+  ] };
+  const replies = [];
+  const cancellations = [];
+  let listCalls = 0;
+  provider.chat.client = new OpenCodeGateway({
+    session: { form: {
+      list: async input => { listCalls++; return input.sessionID === session.id ? [form] : []; },
+      reply: async input => replies.push(input),
+      cancel: async input => cancellations.push(input)
+    } }
+  }, "/workspace");
+  provider.chat.sessionID = session.id;
+  provider.chat.sessions.add(session.id);
+  await provider.chat.refreshForms(session.id);
+  assert.deepEqual(posted.findLast(message => message.type === "forms"), {
+    type: "forms", sessionID: session.id, supported: true, forms: [{ ...form, sessionID: undefined }].map(({ sessionID: _sessionID, ...item }) => item)
+  });
+  await assert.rejects(provider.chat.handle({ type: "formReply", sessionID: session.id, formID: "form-1",
+    answer: { plan: "safe" } }), /The answer for Topics is invalid/);
+  assert.equal(replies.length, 0);
+  await assert.rejects(provider.chat.handle({ type: "formReply", sessionID: session.id, formID: "form-1",
+    answer: { plan: "safe", topics: ["tests"], docs: "hidden" } }), /The answer for Docs is invalid/);
+  assert.equal(replies.length, 0);
+  await provider.chat.handle({ type: "formReply", sessionID: session.id, formID: "form-1",
+    answer: { plan: "safe", topics: ["tests"] } });
+  assert.deepEqual(replies, [{ sessionID: session.id, formID: "form-1", answer: { plan: "safe", topics: ["tests"] } }]);
+  await provider.chat.handle({ type: "formCancel", sessionID: session.id, formID: "form-1" });
+  assert.deepEqual(cancellations, [{ sessionID: session.id, formID: "form-1" }]);
+  await assert.rejects(provider.chat.handle({ type: "formReply", sessionID: "other", formID: "form-1", answer: {} }),
+    /no longer available/);
+  const refreshCount = listCalls;
+  provider.chat.client = new OpenCodeGateway({
+    session: { form: {
+      list: async input => { listCalls++; return input.sessionID === session.id ? [form] : []; },
+      reply: async () => { throw new Error("reply failed"); },
+      cancel: async () => {}
+    } }
+  }, "/workspace");
+  await assert.rejects(provider.chat.handle({ type: "formReply", sessionID: session.id, formID: "form-1",
+    answer: { plan: "safe", topics: ["tests"] } }), /reply failed/);
+  assert.ok(listCalls > refreshCount, "a failed reply refreshes pending forms");
+  provider.chat.client = new OpenCodeGateway({ session: {} }, "/workspace");
+  await provider.chat.refreshForms(session.id);
+  assert.deepEqual(posted.findLast(message => message.type === "forms"), {
+    type: "forms", sessionID: session.id, supported: false, forms: []
+  });
 });
 
 test("dropped files with any MIME parameters and dropped workspace URIs attach context safely", async t => {
