@@ -1,5 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
 const Module = require("node:module");
 const path = require("node:path");
 const { tmpdir } = require("node:os");
@@ -133,9 +134,17 @@ test("diagnostics without a service report missing CLI and optional APIs", async
 });
 
 test("custom endpoint extracts basic credentials, sanitizes diagnostics, and connects", async () => {
+  const username = "fixture-user";
+  const passphrase = `fixture value@${randomUUID()}`;
+  const queryMarker = `query-${randomUUID()}`;
+  const configured = new URL("https://example.com:8443/base/");
+  configured.username = username;
+  configured.password = encodeURIComponent(passphrase);
+  configured.searchParams.set("fixture", queryMarker);
+  configured.hash = "fragment";
   const { ServiceManager, output } = load({
     cliPath: missingCli(),
-    endpoint: "https://alice:s%40cret@example.com:8443/base/?token=hidden#frag"
+    endpoint: configured.href
   });
   const calls = fakeModules({
     info: { version: "2.3.2", pid: 42, urls: [], paths: { tmp: "/tmp" }, capabilities: { persistentPty: true } }
@@ -144,12 +153,12 @@ test("custom endpoint extracts basic credentials, sanitizes diagnostics, and con
   const endpoint = await manager.endpointForChat();
   assert.deepEqual(endpoint, {
     url: "https://example.com:8443/base",
-    auth: { type: "basic", username: "alice", password: "s@cret" }
+    auth: { type: "basic", username, password: passphrase }
   });
   assert.equal(calls.discover.length, 0);
   assert.equal(calls.make[0].baseUrl, "https://example.com:8443/base");
-  assert.equal(calls.make[0].headers.authorization, "Basic " + Buffer.from("alice:s@cret").toString("base64"));
-  assert.equal(calls.headers[0].auth.password, "s@cret");
+  assert.equal(calls.make[0].headers.authorization, "Basic " + Buffer.from(`${username}:${passphrase}`).toString("base64"));
+  assert.equal(calls.headers[0].auth.password, passphrase);
 
   const result = await manager.diagnose();
   assert.equal(result.connection, "connected");
@@ -162,10 +171,12 @@ test("custom endpoint extracts basic credentials, sanitizes diagnostics, and con
 });
 
 test("custom endpoint validation rejects malformed URLs and unsupported service versions", async () => {
+  const withoutUsername = new URL("https://localhost:4096");
+  withoutUsername.password = randomUUID();
   for (const [endpoint, pattern] of [
     ["not a url", /valid HTTP or HTTPS/],
     ["ftp://localhost:4096", /HTTP or HTTPS/],
-    ["https://:secret@localhost:4096", /requires a username/]
+    [withoutUsername.href, /requires a username/]
   ]) {
     const { ServiceManager, output } = load({ cliPath: missingCli(), endpoint });
     fakeModules();
@@ -294,6 +305,11 @@ test("stop reports when no compatible local service is running", async () => {
 
 test("diagnostic report is localized, includes capabilities, and hides credentials from errors", () => {
   const en = load({}, "en");
+  const errorUrl = new URL("http://example.com:4096/api");
+  errorUrl.username = `fixture-${randomUUID()}`;
+  errorUrl.password = randomUUID();
+  const queryMarker = `query-${randomUUID()}`;
+  errorUrl.searchParams.set("fixture", queryMarker);
   const diagnostics = {
     cliVersion: "2.3.2",
     sdkVersion: "2.3.2",
@@ -303,7 +319,7 @@ test("diagnostic report is localized, includes capabilities, and hides credentia
     eventStream: "reconnecting",
     capabilities: { Forms: "available", Diffs: "unavailable", "Message queue": "unknown" },
     serverCapabilities: { persistentPty: true },
-    error: "Request failed for http://alice:secret@example.com:4096/api?token=hidden"
+    error: `Request failed for ${errorUrl.href}`
   };
   const report = en.formatDiagnostics(diagnostics);
   assert.match(report, /^OpenCode CLI: 2\.3\.2/m);
@@ -317,7 +333,9 @@ test("diagnostic report is localized, includes capabilities, and hides credentia
   assert.match(report, /^ {2}Message queue: unknown$/m);
   assert.match(report, /^Server capabilities: \{"persistentPty":true\}$/m);
   assert.match(report, /^Error: Request failed for http:\/\/example\.com:4096\/api$/m);
-  assert.doesNotMatch(report, /alice|secret|hidden/);
+  assert.ok(!report.includes(errorUrl.username));
+  assert.ok(!report.includes(errorUrl.password));
+  assert.ok(!report.includes(queryMarker));
 
   const fr = load({}, "fr");
   const localized = fr.formatDiagnostics({ ...diagnostics, endpoint: undefined, serverCapabilities: undefined, error: undefined });
