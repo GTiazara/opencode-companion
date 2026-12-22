@@ -1,0 +1,7 @@
+version: 2
+
+secret:
+  # Test fixtures contain intentionally fake credentials and tokens.
+  # Never put real secrets in these files.
+  ignored_paths:
+    - "test/**/*"
