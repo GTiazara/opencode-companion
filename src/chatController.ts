@@ -13,7 +13,8 @@ import { captureNextTerminalOutput } from "./terminalOutput.js";
 import {
   ChangeDiff, conversationChanges, type FileChange, prepareRevert, responseSnapshots, unchangedBetweenTurns, withLineEnding
 } from "./codeChanges.js";
-import { isIncoming, type Incoming, type Outgoing, type Execution } from "../media/chatProtocol.js";
+import { isIncoming, type Incoming, type Outgoing, type Execution, type FormAnswer, type FormField } from "../media/chatProtocol.js";
+import { validateFormAnswer } from "./agentForms.js";
 const isRunning = (execution?: Execution) => execution?.state === "running" || execution?.state === "retrying";
 const maxAttachments = 8;
 const maxDroppedFileBytes = 1_000_000;
@@ -81,6 +82,8 @@ export class Chat {
   private reviewFiles?: Map<string, FileChange>;
   private readonly reviewRestores = new Map<string, Map<string, string>>();
   private permissionVersion = 0;
+  private formVersion = 0;
+  private forms = new Map<string, FormField[]>();
   private inboxVersion = 0;
   private inboxItems = new Set<string>();
   private inboxAvailable = false;
@@ -238,6 +241,8 @@ export class Chat {
       this.reviewFiles = undefined;
       this.refreshVersion++;
       this.permissionVersion++;
+      this.formVersion++;
+      this.forms.clear();
       this.inboxVersion++;
       this.inboxItems.clear();
       this.inboxAvailable = false;
@@ -664,7 +669,8 @@ export class Chat {
     const history = this.refreshMessages(sessionID);
     const version = this.refreshVersion;
     const inbox = this.refreshInbox(sessionID).catch(error => this.error(error));
-    const [started, sessions] = await Promise.all([history, active, this.refreshPermissions(sessionID), inbox]);
+    const [started, sessions] = await Promise.all([history, active, this.refreshPermissions(sessionID), inbox,
+      this.refreshForms(sessionID)]);
     if (this.disposed || client !== this.client || sessionID !== this.sessionID ||
         version !== this.refreshVersion || previous !== this.executions.get(sessionID) || sessions === null) return;
     if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)) {
@@ -688,6 +694,53 @@ export class Chat {
     const permissions = await this.getClient().listPermissions(sessionID);
     if (sessionID === this.sessionID && version === this.permissionVersion) {
       this.post({ type: "permissions", permissions: permissions.map(this.permissionView) });
+    }
+  }
+
+  private async refreshForms(sessionID: string): Promise<void> {
+    const version = ++this.formVersion;
+    try {
+      const forms = await this.getClient().listForms(sessionID);
+      if (this.disposed || sessionID !== this.sessionID || version !== this.formVersion) return;
+      const views = forms.map(form => ({
+        id: form.id, title: form.title, fields: form.fields.map(field => ({
+          key: field.key, type: field.type, ...(field.title ? { title: field.title } : {}),
+          ...(field.description ? { description: field.description } : {}),
+          ...("required" in field && field.required !== undefined ? { required: field.required } : {}),
+          ...("hidden" in field && field.hidden !== undefined ? { hidden: field.hidden } : {}),
+          ...("default" in field && field.default !== undefined ? { default: field.default } : {}),
+          ...(field.type === "string" && field.placeholder ? { placeholder: field.placeholder } : {}),
+          ...(field.type === "string" && field.format ? { format: field.format } : {}),
+          ...(field.type === "string" && field.pattern ? { pattern: field.pattern } : {}),
+          ...((field.type === "string" || field.type === "multiselect") && field.options ? { options: field.options.map(option => ({
+            value: option.value, label: option.label, ...(option.description ? { description: option.description } : {})
+          })) } : {}),
+          ...(field.type === "number" || field.type === "integer" ? {
+            ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
+            ...(field.maximum !== undefined ? { maximum: field.maximum } : {})
+          } : {}),
+          ...(field.type === "string" ? {
+            ...(field.minLength !== undefined ? { minLength: field.minLength } : {}),
+            ...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {}),
+            ...(field.custom !== undefined ? { custom: field.custom } : {})
+          } : {}),
+          ...(field.type === "multiselect" ? {
+            ...(field.minItems !== undefined ? { minItems: field.minItems } : {}),
+            ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}),
+            ...(field.custom !== undefined ? { custom: field.custom } : {})
+          } : {}),
+          ...(field.type === "external" ? { url: field.url } : {}),
+          ...("when" in field && field.when?.length ? { when: field.when } : {})
+        } as FormField))
+      }));
+      this.forms = new Map(views.map(form => [form.id, form.fields]));
+      this.post({ type: "forms", sessionID, supported: true, forms: views });
+    } catch (error) {
+      if (this.disposed || sessionID !== this.sessionID || version !== this.formVersion) return;
+      if (!isMissingApi(error)) throw error;
+      this.forms.clear();
+      console.warn("OpenCode Prompt GUI: interactive forms are not supported by this OpenCode service.");
+      this.post({ type: "forms", sessionID, supported: false, forms: [] });
     }
   }
 
@@ -721,6 +774,10 @@ export class Chat {
   private async select(sessionID: string, preserveAttachments = false): Promise<void> {
     if (!this.sessions.has(sessionID)) throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
     if (this.sessionID !== sessionID && !preserveAttachments) this.clearAttachments();
+    if (this.sessionID !== sessionID) {
+      this.formVersion++;
+      this.forms.clear();
+    }
     this.sessionID = sessionID;
     this.inboxItems.clear();
     this.inboxAvailable = false;
@@ -1239,6 +1296,27 @@ export class Chat {
       if (!sessionID) throw new Error(vscode.l10n.t("No conversation selected."));
       await this.getClient().replyPermission(sessionID, message.requestID, message.decision);
       await this.refreshPermissions(sessionID);
+    } else if (message.type === "formReply" || message.type === "formCancel") {
+      if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before responding to an agent question."));
+      const fields = this.forms.get(message.formID);
+      if (message.sessionID !== this.sessionID || !fields) {
+        throw new Error(vscode.l10n.t("This agent question is no longer available."));
+      }
+      if (message.type === "formReply") {
+        const invalid = validateFormAnswer(fields, message.answer);
+        if (invalid) {
+          const field = fields.find(candidate => candidate.key === invalid.key);
+          throw new Error(vscode.l10n.t("The answer for {0} is invalid.", field?.title || field?.key || invalid.key));
+        }
+      }
+      try {
+        if (message.type === "formReply") await this.getClient().replyForm(message.sessionID, message.formID, message.answer);
+        else await this.getClient().cancelForm(message.sessionID, message.formID);
+      } catch (error) {
+        await this.refreshForms(message.sessionID).catch(refreshError => this.error(refreshError));
+        throw error;
+      }
+      await this.refreshForms(message.sessionID);
     } else if (message.type === "agent") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before changing agents."));
       if (!this.agentsSupported || !this.agents.has(message.agentName)) {
@@ -1306,9 +1384,12 @@ export class Chat {
           const sessionID = this.sessionID;
           void Promise.all([this.refreshSession(sessionID), this.listModels()]).catch(error => this.error(error));
         }
-      } else if ("sessionID" in event.data && typeof event.data.sessionID === "string" &&
-                 (this.sessions.has(event.data.sessionID) || event.data.sessionID === this.sessionID)) {
-        const sessionID = event.data.sessionID;
+      } else {
+        const eventSessionID = "sessionID" in event.data ? event.data.sessionID
+          : event.type === "form.created" ? event.data.form.sessionID : undefined;
+        if (typeof eventSessionID !== "string" ||
+            (!this.sessions.has(eventSessionID) && eventSessionID !== this.sessionID)) continue;
+        const sessionID = eventSessionID;
         const previous = this.executions.get(sessionID);
         const started = (isRunning(previous) ? previous?.started : undefined) ?? event.created ?? Date.now();
         const activity = activityUpdate(event);
@@ -1374,6 +1455,8 @@ export class Chat {
           void this.refreshMessages(sessionID).catch(error => this.error(error));
         } else if (event.type === "permission.asked" || event.type === "permission.replied") {
           void this.refreshPermissions(sessionID).catch(error => this.error(error));
+        } else if (event.type === "form.created" || event.type === "form.replied" || event.type === "form.cancelled") {
+          void this.refreshForms(sessionID).catch(error => this.error(error));
         }
       }
     }

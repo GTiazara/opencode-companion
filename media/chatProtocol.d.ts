@@ -19,6 +19,16 @@ export type ReviewFile = ChangedFile & {
   restoreAvailable: boolean;
   blocks: { id: string; line: number; additions: number; deletions: number; reviewed: boolean }[];
 };
+export type FormField = {
+  key: string; type: "string" | "number" | "integer" | "boolean" | "multiselect" | "external";
+  title?: string; description?: string; required?: boolean; hidden?: boolean; default?: string | number | boolean | string[];
+  placeholder?: string; options?: { value: string; label: string; description?: string }[];
+  pattern?: string;
+  format?: "date" | "date-time" | "email" | "uri"; minimum?: number; maximum?: number; minLength?: number; maxLength?: number;
+  minItems?: number; maxItems?: number; custom?: boolean; url?: string;
+  when?: { key: string; op: "eq" | "neq"; value: string | number | boolean }[];
+};
+export type FormAnswer = Record<string, string | number | boolean | string[]>;
 
 export type Incoming =
   | { type: "ready"; sessionID?: string }
@@ -52,7 +62,9 @@ export type Incoming =
   | ({ type: "attachDroppedFile"; name: string; mimeType: string; data: string } & Session)
   | ({ type: "attachDroppedUris"; uris: string[] } & Session)
   | { type: "removeAttachment"; id: string }
-  | { type: "permission"; requestID: string; decision: "once" | "reject" };
+  | { type: "permission"; requestID: string; decision: "once" | "reject" }
+  | ({ type: "formReply"; formID: string; answer: FormAnswer } & Session)
+  | ({ type: "formCancel"; formID: string } & Session);
 
 export type Outgoing =
   | { type: "status" | "error"; message: string }
@@ -70,6 +82,7 @@ export type Outgoing =
   | { type: "attachmentRemoved"; id: string }
   | { type: "attachmentsCleared" | "attachmentFailed" | "terminalCaptureStarted" }
   | { type: "permissions"; permissions: { id: string; action: string; resources: string[]; message?: string | null }[] }
+  | ({ type: "forms"; supported: boolean; forms: { id: string; title: string; fields: FormField[] }[] } & Session)
   | ({ type: "selected"; title: string; preserveAttachments?: boolean } & Session)
   | ({ type: "deleted" } & Session)
   | ({ type: "renamed"; title: string } & Session)

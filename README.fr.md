@@ -88,6 +88,13 @@ paramètre `skills` d'OpenCode. Voir la documentation OpenCode sur les
 [instructions](https://opencode.ai/docs/instructions/) et les
 [skills](https://opencode.ai/docs/skills/).
 
+Quand l’agent s’arrête pour poser une question structurée, son formulaire
+apparaît au-dessus de la conversation. Remplissez les champs puis cliquez sur
+**Envoyer les réponses** pour continuer, ou sur **Annuler la question** pour
+l’ignorer. Les questions en attente réapparaissent à la réouverture de la
+conversation. Les services sans API de formulaires OpenCode restent utilisables,
+mais ne peuvent pas afficher ces questions interactives.
+
 Si OpenCode fournit des instantanés, un panneau compact des fichiers modifiés
 reste au-dessus du composeur avec le nombre de fichiers, le total des lignes
 ajoutées et supprimées, ainsi que le statut, le dossier, les compteurs +/−,
@@ -217,8 +224,7 @@ d'autorisation.
 - Les pièces jointes sont limitées à huit éléments et 1 Mo par fichier déposé.
 - La capture de terminal exige l’intégration du shell et ne peut joindre que la
   sortie d’une commande lancée après la demande de capture.
-- Les variantes de modèle et les formulaires interactifs ne sont pas encore
-  pris en charge.
+- Les variantes de modèle ne sont pas encore prises en charge.
 - La navigation au clavier et le focus visible ont été vérifiés dans VS Code
   avec les thèmes Dark Modern, Light Modern et High Contrast. Ce n'est ni un
   audit avec lecteur d'écran ni une déclaration de conformité WCAG.

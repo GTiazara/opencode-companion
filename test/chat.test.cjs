@@ -24,6 +24,7 @@ class Element {
   }
   setAttribute(name, value) { this.attributes[name] = value; }
   getAttribute(name) { return this.attributes[name] ?? null; }
+  removeAttribute(name) { delete this.attributes[name]; }
   click() { if (!this.disabled) this.listeners.click?.(); }
   addEventListener(type, fn) {
     const previous = this.listeners[type];
@@ -67,7 +68,7 @@ class Element {
 function setup(locale = "en") {
   const ids = ["models", "history-menu", "history-button", "history-list", "history-delete-icon",
     "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
-    "conversation-title", "messages", "permissions", "status", "history-note", "error", "input", "submit", "stop", "steer", "inbox",
+    "conversation-title", "messages", "permissions", "forms", "status", "history-note", "error", "input", "submit", "stop", "steer", "inbox",
     "execution", "execution-status", "execution-time", "new", "refresh", "delete", "rename", "more-menu", "form",
     "welcome", "jump", "retry", "turn-change", "review-menu", "review-button", "review-files", "open-review-all",
     "quick-review", "quick-review-toggle", "quick-review-summary", "quick-review-totals", "quick-review-files",
@@ -101,6 +102,9 @@ function setup(locale = "en") {
     noAgents: "No agents available", noModelSelected: "No model selected",
     noModels: "No models available", unavailableModel: "{0} (unavailable)", you: "You",
     permissionRequested: "Permission requested: {0}", allowOnce: "Allow once", reject: "Reject",
+    agentQuestions: "Questions from the agent", submitAnswers: "Submit answers", cancelQuestion: "Cancel question",
+    required: "Required", customAnswer: "Other", selectAtLeast: "Select at least {0} options.",
+    selectAtMost: "Select at most {0} options.",
     running: "Running", retrying: "Retrying", finished: "Completed", interrupted: "Interrupted",
     reasoning: "Reasoning provided by the model", preparing: "Preparing", succeeded: "Succeeded", failed: "Failed",
     toolInput: "Input", toolOutput: "Output", truncated: "Truncated", duration: "Duration: {0}",

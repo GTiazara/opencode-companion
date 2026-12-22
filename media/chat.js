@@ -15,6 +15,9 @@
   const conversationTitle = document.getElementById("conversation-title");
   const messages = document.getElementById("messages");
   const permissions = document.getElementById("permissions");
+  const forms = document.getElementById("forms");
+  const pendingFormIDs = new Set();
+  let formRenderID = 0;
   const status = document.getElementById("status");
   const historyNote = document.getElementById("history-note");
   const error = document.getElementById("error");
@@ -606,6 +609,354 @@
   function send(message) {
     error.textContent = "";
     vscode.postMessage(message);
+  }
+
+  function snapshotForms() {
+    const snapshots = new Map();
+    for (const card of forms.querySelectorAll(".agent-question")) {
+      const formID = card.dataset.formId;
+      if (!formID) continue;
+      const values = new Map();
+      for (const group of card.querySelectorAll(".agent-question-field")) {
+        const key = group.dataset.key;
+        const type = group.dataset.type;
+        if (!key || !type) continue;
+        const checkboxes = [...group.querySelectorAll('input[type="checkbox"][data-key]')];
+        const select = group.querySelector("select[data-key]");
+        const input = group.querySelector('input[data-key]:not([type="checkbox"])');
+        const custom = group.querySelector("[data-custom-for]");
+        if (type === "multiselect") {
+          values.set(key, {
+            selected: checkboxes.filter(item => item.checked).map(item => item.value),
+            custom: custom?.value ?? ""
+          });
+        } else if (type === "boolean") {
+          values.set(key, checkboxes[0]?.checked ?? false);
+        } else if (type === "string" && select) {
+          values.set(key, { value: select.value, custom: custom?.value ?? "" });
+        } else if (input) {
+          values.set(key, input.value);
+        }
+      }
+      snapshots.set(formID, values);
+    }
+    return snapshots;
+  }
+
+  function setCardPending(card, pending) {
+    if (pending) {
+      card.classList.add("agent-question-pending");
+      card.setAttribute("aria-busy", "true");
+    } else {
+      card.classList.remove("agent-question-pending");
+      card.removeAttribute("aria-busy");
+    }
+    for (const button of card.querySelectorAll(".agent-question-actions button")) button.disabled = pending;
+  }
+
+  function clearPendingForms() {
+    pendingFormIDs.clear();
+    for (const card of forms.querySelectorAll(".agent-question")) setCardPending(card, false);
+  }
+
+  function renderForms(message) {
+    if (message.sessionID !== selected) return;
+    const snapshots = snapshotForms();
+    forms.replaceChildren();
+    for (const formID of [...pendingFormIDs]) {
+      if (!message.forms.some(item => item.id === formID)) pendingFormIDs.delete(formID);
+    }
+    for (const item of message.forms) {
+      const snapshot = snapshots.get(item.id);
+      const card = document.createElement("form");
+      card.className = "agent-question";
+      card.dataset.formId = item.id;
+      card.noValidate = false;
+      const heading = document.createElement("strong");
+      heading.textContent = item.title;
+      card.append(heading);
+      const prefix = `agent-question-${++formRenderID}`;
+      const groups = new Map();
+      item.fields.forEach((field, index) => {
+        if (field.hidden) return;
+        const group = document.createElement("div");
+        group.className = "agent-question-field";
+        group.dataset.key = field.key;
+        group.dataset.type = field.type;
+        group._conditions = field.when ?? [];
+        const controlID = `${prefix}-${index}`;
+        const labelID = `${controlID}-label`;
+        const descriptionID = `${controlID}-description`;
+        const previous = snapshot?.get(field.key);
+        if (field.type === "multiselect") {
+          group.setAttribute("role", "group");
+          group.setAttribute("aria-labelledby", labelID);
+          if (field.description) group.setAttribute("aria-describedby", descriptionID);
+        }
+        if (field.type === "external") {
+          const description = document.createElement("p");
+          description.textContent = [field.title, field.description].filter(Boolean).join(" — ");
+          group.append(description);
+          const link = document.createElement("button");
+          link.type = "button";
+          link.className = "agent-question-link";
+          link.textContent = field.url;
+          link.addEventListener("click", () => send({ type: "openLink", url: field.url }));
+          group.append(link);
+        } else {
+          const label = document.createElement(field.type === "multiselect" ? "div" : "label");
+          label.className = "agent-question-label";
+          if (field.type === "multiselect") label.setAttribute("id", labelID);
+          else label.setAttribute("for", controlID);
+          label.textContent = field.title || field.key;
+          if (field.required) {
+            const required = document.createElement("span");
+            required.className = "required-mark";
+            required.textContent = ` (${text.required})`;
+            label.append(required);
+          }
+          group.append(label);
+          if (field.description) {
+            const description = document.createElement("div");
+            description.className = "agent-question-description";
+            description.setAttribute("id", descriptionID);
+            description.textContent = field.description;
+            group.append(description);
+          }
+          if (field.type === "multiselect") {
+            const selected = Array.isArray(previous?.selected) ? previous.selected
+              : Array.isArray(field.default) ? field.default : [];
+            for (const option of field.options ?? []) {
+              const choice = document.createElement("label");
+              choice.className = "agent-question-choice";
+              const input = document.createElement("input");
+              input.type = "checkbox";
+              input.value = option.value;
+              input.dataset.key = field.key;
+              if (selected.includes(option.value)) input.checked = true;
+              choice.append(input, document.createTextNode(option.label));
+              group.append(choice);
+            }
+            if (field.custom) {
+              const customInput = document.createElement("input");
+              customInput.type = "text";
+              customInput.dataset.customFor = field.key;
+              customInput.placeholder = text.customAnswer;
+              customInput.setAttribute("aria-label", `${field.title || field.key} — ${text.customAnswer}`);
+              customInput.value = typeof previous?.custom === "string" ? previous.custom : "";
+              group.append(customInput);
+            }
+          } else if (field.type === "boolean") {
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.id = controlID;
+            input.dataset.key = field.key;
+            input.checked = typeof previous === "boolean" ? previous : field.default === true;
+            if (field.description) input.setAttribute("aria-describedby", descriptionID);
+            group.append(input);
+          } else if (field.type === "string" && field.options?.length) {
+            const select = document.createElement("select");
+            select.id = controlID;
+            select.dataset.key = field.key;
+            select.required = Boolean(field.required);
+            if (field.description) select.setAttribute("aria-describedby", descriptionID);
+            const blank = document.createElement("option");
+            blank.value = "";
+            blank.textContent = "";
+            select.append(blank);
+            for (const option of field.options) {
+              const choice = document.createElement("option");
+              choice.value = option.value;
+              choice.textContent = option.label;
+              choice.title = option.description ?? "";
+              select.append(choice);
+            }
+            if (field.custom) {
+              const custom = document.createElement("option");
+              custom.value = "__custom__";
+              custom.textContent = text.customAnswer;
+              select.append(custom);
+              const customInput = document.createElement("input");
+              customInput.type = "text";
+              customInput.id = `${controlID}-custom`;
+              customInput.dataset.customFor = field.key;
+              customInput.placeholder = field.placeholder ?? "";
+              customInput.setAttribute("aria-label", `${field.title || field.key} — ${text.customAnswer}`);
+              customInput.value = typeof previous?.custom === "string" ? previous.custom : "";
+              group.append(select, customInput);
+              const syncCustom = () => {
+                const isCustom = select.value === "__custom__";
+                customInput.hidden = !isCustom;
+                customInput.required = isCustom && Boolean(field.required);
+              };
+              select.addEventListener("change", syncCustom);
+              if (previous?.value !== undefined) {
+                select.value = String(previous.value);
+                if (select.value !== String(previous.value)) select.value = "";
+              } else if (field.default !== undefined) select.value = String(field.default);
+              syncCustom();
+            } else {
+              group.append(select);
+              if (previous?.value !== undefined) {
+                select.value = String(previous.value);
+                if (select.value !== String(previous.value)) select.value = "";
+              } else if (field.default !== undefined) select.value = String(field.default);
+            }
+          } else {
+            const input = document.createElement("input");
+            input.type = field.type === "number" || field.type === "integer" ? "number"
+              : field.format === "email" ? "email" : field.format === "uri" ? "url"
+                : field.format === "date" ? "date" : field.format === "date-time" ? "datetime-local" : "text";
+            input.id = controlID;
+            input.dataset.key = field.key;
+            input.required = Boolean(field.required);
+            input.placeholder = field.placeholder ?? "";
+            if (field.description) input.setAttribute("aria-describedby", descriptionID);
+            input.value = previous !== undefined ? String(previous)
+              : field.default !== undefined ? String(field.default) : "";
+            if (field.minimum !== undefined) input.min = String(field.minimum);
+            if (field.maximum !== undefined) input.max = String(field.maximum);
+            if (field.type === "integer") input.step = "1";
+            if (field.minLength !== undefined) input.minLength = field.minLength;
+            if (field.maxLength !== undefined) input.maxLength = field.maxLength;
+            if (field.pattern) input.pattern = field.pattern;
+            group.append(input);
+          }
+        }
+        groups.set(field.key, group);
+        card.append(group);
+      });
+      const updateConditions = () => {
+        const values = {};
+        for (const field of item.fields) {
+          if (field.type === "external") continue;
+          const group = groups.get(field.key);
+          if (field.hidden || !group) {
+            if (field.default !== undefined) values[field.key] = field.default;
+            else if (field.type === "boolean") values[field.key] = false;
+            else if (field.type === "multiselect") values[field.key] = [];
+            continue;
+          }
+          if (field.type === "multiselect") {
+            const selected = [...group.querySelectorAll('input[type="checkbox"]:checked')].map(input => input.value);
+            const custom = group.querySelector("[data-custom-for]");
+            const customValue = custom?.value.trim();
+            if (customValue && !selected.includes(customValue)) selected.push(customValue);
+            values[field.key] = selected;
+          } else if (field.type === "boolean") {
+            values[field.key] = group.querySelector('input[type="checkbox"]')?.checked ?? false;
+          } else if (field.type === "string" && field.options?.length) {
+            const select = group.querySelector("select");
+            const custom = group.querySelector("[data-custom-for]");
+            values[field.key] = select?.value === "__custom__" ? (custom?.value ?? "") : (select?.value ?? "");
+          } else {
+            const control = group.querySelector("input, select");
+            if (!control) continue;
+            if (field.type === "number" || field.type === "integer") {
+              values[field.key] = control.value === "" ? undefined : Number(control.value);
+            } else values[field.key] = control.value;
+          }
+        }
+        for (const group of groups.values()) {
+          const hidden = !group._conditions.every(condition => {
+            const actual = values[condition.key];
+            const matches = Array.isArray(actual) ? actual.includes(condition.value) : actual === condition.value;
+            return condition.op === "eq" ? matches : !matches;
+          });
+          group.hidden = hidden;
+          for (const control of group.querySelectorAll("input, select")) {
+            control.disabled = hidden;
+            if (hidden || group.dataset.type === "multiselect") control.setCustomValidity?.("");
+          }
+        }
+      };
+      card.addEventListener("input", updateConditions);
+      card.addEventListener("change", updateConditions);
+      updateConditions();
+      const actions = document.createElement("div");
+      actions.className = "agent-question-actions";
+      const submit = document.createElement("button");
+      submit.type = "submit";
+      submit.textContent = text.submitAnswers;
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "agent-question-cancel";
+      cancel.textContent = text.cancelQuestion;
+      cancel.addEventListener("click", () => {
+        if (pendingFormIDs.has(item.id)) return;
+        pendingFormIDs.add(item.id);
+        setCardPending(card, true);
+        send({ type: "formCancel", sessionID: message.sessionID, formID: item.id });
+      });
+      actions.append(submit, cancel);
+      card.append(actions);
+      card.addEventListener("submit", event => {
+        event.preventDefault();
+        if (pendingFormIDs.has(item.id)) return;
+        for (const field of item.fields.filter(candidate => candidate.type === "multiselect")) {
+          const group = groups.get(field.key);
+          if (!group || group.hidden) continue;
+          for (const control of group.querySelectorAll("input")) control.setCustomValidity("");
+          const selected = [...group.querySelectorAll('input[type="checkbox"]:checked')].map(input => input.value);
+          const customInput = group.querySelector("[data-custom-for]");
+          const customValue = customInput?.value.trim() ?? "";
+          const count = selected.length + (customValue && !selected.includes(customValue) ? 1 : 0);
+          const minimum = field.required ? Math.max(field.minItems ?? 0, 1) : (field.minItems ?? 0);
+          let message = "";
+          if (count < minimum) message = minimum > 1
+            ? text.selectAtLeast.replace("{0}", () => String(minimum)) : text.required;
+          else if (field.maxItems !== undefined && count > field.maxItems) message =
+            text.selectAtMost.replace("{0}", () => String(field.maxItems));
+          if (message) {
+            const target = group.querySelector('input[type="checkbox"]') ?? customInput;
+            target?.setCustomValidity(message);
+          }
+        }
+        for (const field of item.fields.filter(candidate => candidate.type === "string" && candidate.options?.length && candidate.custom)) {
+          const group = groups.get(field.key);
+          if (!group || group.hidden) continue;
+          const select = group.querySelector("select");
+          const customInput = group.querySelector("[data-custom-for]");
+          if (!select || !customInput) continue;
+          const isCustom = select.value === "__custom__";
+          customInput.hidden = !isCustom;
+          customInput.required = isCustom && Boolean(field.required);
+          if (isCustom && field.required && !customInput.value.trim()) customInput.setCustomValidity(text.required);
+          else customInput.setCustomValidity("");
+        }
+        if (!card.reportValidity()) return;
+        const answer = {};
+        for (const field of item.fields) {
+          if (field.hidden || field.type === "external") continue;
+          const group = groups.get(field.key);
+          if (!group || group.hidden) continue;
+          let value;
+          if (field.type === "multiselect") {
+            const values = [...group.querySelectorAll('input[type="checkbox"]:checked')].map(input => input.value);
+            const customValue = group.querySelector("[data-custom-for]")?.value.trim() ?? "";
+            if (customValue && !values.includes(customValue)) values.push(customValue);
+            value = values;
+          } else if (field.type === "boolean") {
+            value = group.querySelector('input[type="checkbox"]').checked;
+          } else if (field.type === "string" && field.options?.length) {
+            const select = group.querySelector("select");
+            value = select.value === "__custom__"
+              ? (group.querySelector("[data-custom-for]")?.value.trim() ?? "") : select.value;
+            if (value === "" && !field.required) continue;
+          } else {
+            const control = group.querySelector("input, select");
+            if (!control || (control.value.trim() === "" && !field.required)) continue;
+            value = field.type === "number" || field.type === "integer" ? Number(control.value) : control.value;
+          }
+          answer[field.key] = value;
+        }
+        pendingFormIDs.add(item.id);
+        setCardPending(card, true);
+        send({ type: "formReply", sessionID: message.sessionID, formID: item.id, answer });
+      });
+      if (pendingFormIDs.has(item.id)) setCardPending(card, true);
+      forms.append(card);
+    }
   }
 
   function renderAttachments() {
@@ -1253,6 +1604,8 @@
       syncControls();
     } else if (message.type === "selected") {
       selected = message.sessionID;
+      pendingFormIDs.clear();
+      forms.replaceChildren();
       vscode.setState({ sessionID: selected });
       conversationTitle.textContent = message.title;
       if (!message.preserveAttachments) {
@@ -1377,6 +1730,8 @@
         }
         permissions.append(section);
       }
+    } else if (message.type === "forms") {
+      if (message.sessionID === selected) renderForms(message);
     } else if (message.type === "sent") {
       sending = false;
       if (selected === message.sessionID) {
@@ -1466,6 +1821,7 @@
     } else if (message.type === "copied") {
       copyStatus.textContent = text.copied;
     } else if (message.type === "error") {
+      clearPendingForms();
       if (reviewLoading) {
         reviewLoading = false;
         reviewError = message.message;

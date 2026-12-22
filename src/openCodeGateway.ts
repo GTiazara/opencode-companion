@@ -13,9 +13,12 @@ type LegacyServiceRegistration = {
 const fullDiffContext = 1_000_000;
 
 export function isMissingApi(error: unknown, ...otherStatuses: number[]): boolean {
-  return error instanceof Error && error.name === "ClientError" && !!error.cause &&
-    typeof error.cause === "object" && "status" in error.cause && typeof error.cause.status === "number" &&
-    (error.cause.status === 404 || otherStatuses.includes(error.cause.status));
+  if (!(error instanceof Error) || error.name !== "ClientError") return false;
+  if (error.cause && typeof error.cause === "object" && "status" in error.cause &&
+      typeof error.cause.status === "number" &&
+      (error.cause.status === 404 || otherStatuses.includes(error.cause.status))) return true;
+  // Plain-text 404 responses from older services have no JSON status in the SDK error.
+  return otherStatuses.length === 0 && "reason" in error && error.reason === "UnsupportedContentType";
 }
 
 function isLegacyServiceRegistration(value: unknown): value is LegacyServiceRegistration {
@@ -166,6 +169,22 @@ export class OpenCodeGateway {
   listPermissions(sessionID: string) { return this.sdk.permission.list({ sessionID }); }
   replyPermission(sessionID: string, requestID: string, decision: "once" | "reject") {
     return this.sdk.permission.reply({ sessionID, requestID, decision });
+  }
+  listForms(sessionID: string) {
+    const form = this.sdk.session.form;
+    if (!form?.list) {
+      const error = new Error("Interactive forms are not supported by this OpenCode service.");
+      error.name = "ClientError";
+      (error as Error & { cause?: unknown }).cause = { status: 404 };
+      throw error;
+    }
+    return form.list({ sessionID });
+  }
+  replyForm(sessionID: string, formID: string, answer: Record<string, string | number | boolean | string[]>) {
+    return this.sdk.session.form.reply({ sessionID, formID, answer });
+  }
+  cancelForm(sessionID: string, formID: string) {
+    return this.sdk.session.form.cancel({ sessionID, formID });
   }
 
   subscribe(signal: AbortSignal) { return this.sdk.event.subscribe({ signal }); }

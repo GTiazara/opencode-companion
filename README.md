@@ -85,6 +85,12 @@ different directory such as `.agent/skills` in OpenCode's `skills` setting.
 See the OpenCode docs for [instructions](https://opencode.ai/docs/instructions/)
 and [skills](https://opencode.ai/docs/skills/).
 
+When an agent pauses for a structured question, the extension shows its form
+above the conversation. Fill in the requested fields and choose **Submit
+answers** to continue, or **Cancel question** to dismiss it. Pending questions
+are restored when you reopen the conversation. Services without the OpenCode
+session form API continue to work without interactive forms.
+
 When OpenCode provides snapshots, a compact changed-files panel stays above the
 composer with the file count, total added and removed lines, and each file's
 status, folder, +/− counts, reviewed state, undo/restore and open-diff actions.
@@ -196,7 +202,7 @@ approving it.
 - Attachments are limited to eight items and 1 MB per dropped file.
 - Terminal capture requires shell integration and can only attach output from
   a command started after capture is requested.
-- Model variants and interactive forms are not yet supported.
+- Model variants are not yet supported.
 - Keyboard navigation and visible focus have been checked in VS Code with the
   Dark Modern, Light Modern and High Contrast themes. This is not a screen-reader
   audit or a WCAG conformance claim.

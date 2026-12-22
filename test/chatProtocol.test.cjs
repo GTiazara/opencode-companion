@@ -21,6 +21,9 @@ test("commands require the fields of their own variant", () => {
   assert.equal(isIncoming({ type: "agent", sessionID: "s1" }), false);
   assert.ok(isIncoming({ type: "rename", sessionID: "s1" }));
   assert.equal(isIncoming({ type: "permission", requestID: "p", decision: "unknown" }), false);
+  assert.ok(isIncoming({ type: "formReply", sessionID: "s1", formID: "f1", answer: { name: "Ada", enabled: true, tags: ["a"] } }));
+  assert.equal(isIncoming({ type: "formReply", sessionID: "s1", formID: "f1", answer: { tags: [1] } }), false);
+  assert.ok(isIncoming({ type: "formCancel", sessionID: "s1", formID: "f1" }));
   assert.ok(isIncoming({ type: "editMessage", sessionID: "s1", messageID: "m1" }));
   assert.equal(isIncoming({ type: "editMessage", sessionID: "s1" }), false);
   assert.ok(isIncoming({ type: "searchSessions", query: "bug" }));
@@ -49,6 +52,12 @@ test("snapshots and stream updates validate their nested data", () => {
   assert.ok(isOutgoing(message));
   assert.ok(isOutgoing({ type: "agents", agents: [{ name: "plan", label: "Plan", description: "Plan the task" }] }));
   assert.ok(isOutgoing({ type: "inbox", sessionID: "s1", supported: true, items: [{ id: "q", text: "hi", delivery: "queue" }] }));
+  assert.ok(isOutgoing({ type: "forms", sessionID: "s1", supported: true, forms: [{ id: "f1", title: "Choose", fields: [
+    { key: "choice", type: "string", options: [{ value: "a", label: "A" }], when: [{ key: "yes", op: "eq", value: true }] }
+  ] }] }));
+  assert.equal(isOutgoing({ type: "forms", sessionID: "s1", supported: true, forms: [{ id: "f1", title: "Choose", fields: [
+    { key: "choice", type: "unknown" }
+  ] }] }), false);
   assert.equal(isOutgoing({ type: "inbox", sessionID: "s1", supported: true, items: [{ id: "q", text: "hi", delivery: "bad" }] }), false);
   assert.ok(isOutgoing({ type: "selected", sessionID: "s1", title: "Conversation" }));
   assert.equal(isOutgoing({ type: "selected", sessionID: "s1" }), false);
