@@ -38,6 +38,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     return `<script nonce="${nonce}" src="${escapeHtml(uri.toString())}"></script>`;
   }).join("\n");
   const style = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "chat.css"));
+  const reviewBehavior = vscode.workspace.getConfiguration("opencodeCompanion").get<string>("diffBehavior", "automatic");
   const text = {
     invalidUpdate: vscode.l10n.t("Invalid chat update."),
     connecting: vscode.l10n.t("Connecting..."),
@@ -175,7 +176,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
   return `<!doctype html><html lang="${language()}"><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
     <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${style}"></head>
-    <body><header><div class="heading">
+    <body data-review-behavior="${reviewBehavior === "on-demand" ? "on-demand" : "automatic"}"><header><div class="heading">
     <div class="conversation-heading"><strong id="conversation-title">${escapeHtml(text.newConversation)}</strong>
     <div class="status-line"><span class="status-dot" aria-hidden="true"></span><span id="status" role="status">${escapeHtml(text.connecting)}</span></div>
     <div id="usage" class="usage-line" hidden></div></div>

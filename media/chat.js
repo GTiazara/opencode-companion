@@ -138,6 +138,7 @@
     syncControls();
     send({ type: "loadReview", sessionID: selected, ...(background ? { background: true } : {}) });
   }
+  let automaticReview = document.body?.dataset?.reviewBehavior !== "on-demand";
   reviewMenu.addEventListener("toggle", () => {
     if (!reviewMenu.open || !selected || reviewLoading || reviewLoaded) return;
     requestReview(false);
@@ -1553,7 +1554,10 @@
       error.textContent = text.invalidUpdate;
       return;
     }
-    if (message.type === "sessions") {
+    if (message.type === "settings") {
+      automaticReview = message.reviewBehavior !== "on-demand";
+      if (automaticReview && selected && changeIDs.size && !reviewLoaded && !reviewLoading) requestReview(false);
+    } else if (message.type === "sessions") {
       if ((message.query ?? "") !== historyQuery) {
         // A plain refresh while filtering: rerun the active search instead of showing unfiltered results.
         if (message.query === undefined && historyTimer === undefined) searchHistory();
@@ -1647,7 +1651,7 @@
       renderReviewFiles();
       renderQuickReview();
       updateTranscript(message.messages);
-      if (changeIDs.size || reviewMenu.open) requestReview(!reviewMenu.open);
+      if (reviewMenu.open || (changeIDs.size && automaticReview)) requestReview(!reviewMenu.open);
       syncControls();
     } else if (message.type === "conversationChanges" && message.sessionID === selected) {
       reviewFiles = message.files;

@@ -68,6 +68,7 @@ export type Incoming =
 
 export type Outgoing =
   | { type: "status" | "error"; message: string }
+  | { type: "settings"; reviewBehavior: "automatic" | "on-demand" }
   | { type: "sessions"; sessions: { id: string; title: string }[]; truncated: boolean; query?: string }
   | ({ type: "usage"; tokens: number; cost: number; context?: number; contextLimit?: number; compacting: boolean } & Session)
   | ({ type: "draft"; text: string } & Session)

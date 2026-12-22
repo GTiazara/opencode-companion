@@ -3,5 +3,22 @@
   "view.explorerDrop": "OpenCode Context",
   "command.open": "OpenCode Prompt GUI: Open Chat",
   "command.chooseFolder": "OpenCode Prompt GUI: Choose Folder",
-  "command.showUpdate": "OpenCode Prompt GUI: Extension Update Available"
+  "command.showUpdate": "OpenCode Prompt GUI: Extension Update Available",
+  "command.manageService": "OpenCode Prompt GUI: Start or Check Service",
+  "command.startService": "OpenCode Prompt GUI: Start Service",
+  "command.stopService": "OpenCode Prompt GUI: Stop Service",
+  "command.showDiagnostics": "OpenCode Prompt GUI: Show Diagnostics",
+  "command.installCli": "OpenCode Prompt GUI: Install OpenCode CLI",
+  "command.providerLogin": "OpenCode Prompt GUI: Provider Login Help",
+  "configuration.title": "OpenCode Prompt GUI",
+  "configuration.cliPath": "Path to the OpenCode executable or .cmd/.bat launcher. Leave empty to use 'opencode' from PATH.",
+  "configuration.endpoint": "Optional HTTP or HTTPS service endpoint. When set, the extension connects directly and cannot start or stop that service.",
+  "configuration.autoStart": "Start the managed OpenCode service automatically when the chat connects and no compatible local service is running.",
+  "configuration.stopOnDeactivate": "Stop the service on editor shutdown only when this extension started it; this can interrupt other clients using the service.",
+  "configuration.defaultModel": "Default model for new conversations, as providerID/modelID. Leave empty to use OpenCode's default.",
+  "configuration.defaultAgent": "Default agent for new conversations. Leave empty to use Build when available.",
+  "configuration.notifications": "Show a notification when a response finishes while the chat is hidden.",
+  "configuration.diffBehavior": "Choose when the conversation review loads its diffs.",
+  "configuration.diffBehavior.automatic": "Load changed-file review automatically after a response.",
+  "configuration.diffBehavior.onDemand": "Load changed-file review only when you open the review menu."
 }

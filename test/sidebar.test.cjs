@@ -7,7 +7,7 @@ const { tmpdir } = require("node:os");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { OpenCodeGateway } = require("../dist/openCodeGateway.js");
 
-function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
+function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), initialSettings = {}) {
   let provider;
   let command;
   let disposeView;
@@ -19,6 +19,32 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
   const textDocuments = new Map();
   const editorEdits = [];
   const workspaceEdits = [];
+  const settingsValues = new Map(Object.entries(initialSettings));
+  const configurationListeners = [];
+  const commands = new Map();
+  const outputLogs = [];
+  const clipboard = [];
+  const openedUris = [];
+  const getConfiguration = section => ({
+    get: (key, defaultValue = undefined) => {
+      const qualified = `${section}.${key}`;
+      if (settingsValues.has(qualified)) return settingsValues.get(qualified);
+      if (settingsValues.has(key)) return settingsValues.get(key);
+      return defaultValue;
+    }
+  });
+  const setSetting = (key, value) => {
+    if (value === undefined) settingsValues.delete(key);
+    else settingsValues.set(key, value);
+  };
+  const fireConfigurationChange = affected => {
+    const keys = Array.isArray(affected) ? affected : [affected];
+    for (const listener of configurationListeners) {
+      listener({
+        affectsConfiguration: section => keys.some(key => key === section || key.startsWith(`${section}.`))
+      });
+    }
+  };
   const offsetAt = (text, position) => {
     let offset = 0;
     for (let line = 0; line < position.line; line++) {
@@ -47,7 +73,11 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
   const dialogs = [];
   const translations = require("../l10n/bundle.l10n.fr.json");
   const vscode = {
-    env: { language: "en" },
+    env: {
+      language: "en",
+      clipboard: { writeText: async value => { clipboard.push(value); } },
+      openExternal: async uri => { openedUris.push(uri); return true; }
+    },
     l10n: { t: (message, ...args) => {
       const localized = vscode.env.language.startsWith("fr") ? translations[message] ?? message : message;
       return localized.replace(/\{(\d+)\}/g, (match, index) => args[index] ?? match);
@@ -109,9 +139,20 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
         }
         return true;
       },
-      onDidChangeWorkspaceFolders: () => ({ dispose() {} })
+      onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+      getConfiguration,
+      onDidChangeConfiguration: listener => {
+        configurationListeners.push(listener);
+        return { dispose() { const index = configurationListeners.indexOf(listener); if (index >= 0) configurationListeners.splice(index, 1); } };
+      }
     },
     window: {
+      createOutputChannel: () => ({
+        appendLine: line => outputLogs.push(line),
+        clear: () => { outputLogs.length = 0; },
+        show: () => {},
+        dispose: () => {}
+      }),
       createTreeView: () => ({ dispose() {} }),
       activeTextEditor: undefined,
       activeTerminal: undefined,
@@ -139,6 +180,8 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
       }),
       showWarningMessage: async (...args) => { dialogs.push(args); return choice; },
       showInformationMessage: async (...args) => { dialogs.push(args); return choice; },
+      showErrorMessage: async (...args) => { dialogs.push(args); return choice; },
+      showQuickPick: async (...args) => { dialogs.push(args); return choice; },
       showInputBox: async options => {
         dialogs.push([options]);
         return inputValue;
@@ -152,6 +195,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
     },
     commands: {
       registerCommand: (id, handler) => {
+        commands.set(id, handler);
         if (id === "opencodeCompanion.open") command = handler;
         return { dispose() {} };
       },
@@ -159,7 +203,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
     }
   };
   const load = Module._load;
-  for (const file of ["extension", "chatController", "chatWebview", "codeChanges", "explorerDropView", "workspaceContext", "terminalOutput"]) {
+  for (const file of ["extension", "chatController", "chatWebview", "codeChanges", "explorerDropView", "workspaceContext", "terminalOutput", "serviceManager"]) {
     delete require.cache[require.resolve(`../dist/${file}.js`)];
   }
   Module._load = function (id, ...args) {
@@ -190,8 +234,9 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map()) {
   };
   provider.resolveWebviewView(view);
   return {
-    provider, view, vscode, posted, command, invoked, dialogs, translations, globalState, reviewStorageValues,
-    editorEdits, workspaceEdits,
+    provider, view, vscode, posted, command, commands, invoked, dialogs, translations, globalState, reviewStorageValues,
+    editorEdits, workspaceEdits, outputLogs, clipboard, openedUris,
+    settings: { set: setSetting, fire: fireConfigurationChange },
     setChoice: value => { choice = value; },
     setInputValue: value => { inputValue = value; },
     onMessage: message => onMessage(message),
@@ -1385,4 +1430,127 @@ test("dropped files with any MIME parameters and dropped workspace URIs attach c
     /selected workspace/
   );
   assert.equal(posted.at(-1).type, "attachmentFailed");
+});
+
+test("live settings reach the webview, update new-conversation defaults, and reconnect on service changes", async t => {
+  const { provider, posted, dispose, settings } = setup("/workspace", new Map(), {
+    "opencodeCompanion.diffBehavior": "on-demand"
+  });
+  t.after(dispose);
+  const chat = provider.chat;
+  let sessions = [session];
+  const { connect, events, createdSessions } = stubConnection(t, chat, async () => ({ data: sessions, cursor: {} }));
+  assert.match(provider.view.webview.html, /data-review-behavior="on-demand"/);
+  await chat.handle({ type: "ready" });
+  assert.equal(posted.findLast(message => message.type === "settings").reviewBehavior, "on-demand");
+  assert.equal(posted.findLast(message => message.type === "agentSelection").name, "build");
+  posted.length = 0;
+
+  settings.set("opencodeCompanion.diffBehavior", "automatic");
+  settings.set("opencodeCompanion.defaultAgent", "plan");
+  settings.set("opencodeCompanion.defaultModel", "fixture/chat");
+  settings.fire(["opencodeCompanion.diffBehavior", "opencodeCompanion.defaultAgent", "opencodeCompanion.defaultModel"]);
+  await settle();
+  assert.equal(posted.findLast(message => message.type === "settings").reviewBehavior, "automatic");
+  assert.equal(posted.findLast(message => message.type === "agentSelection").name, "plan");
+  assert.equal(posted.findLast(message => message.type === "modelSelection").key, '["fixture","chat"]');
+  assert.equal(connect.mock.callCount(), 1);
+  assert.equal(events.mock.callCount(), 1);
+
+  sessions = [...sessions, { id: "created", title: "Created", agent: "plan" }];
+  await chat.handle({ type: "new" });
+  assert.equal(createdSessions.length, 1);
+  assert.deepEqual(createdSessions[0].agent, "plan");
+  assert.deepEqual(createdSessions[0].model, model);
+
+  settings.set("opencodeCompanion.endpoint", "http://127.0.0.1:4999");
+  settings.fire("opencodeCompanion.endpoint");
+  await settle();
+  await settle();
+  assert.equal(connect.mock.callCount(), 2);
+  assert.equal(events.mock.callCount(), 2);
+
+  assert.match(provider.view.webview.html, /data-review-behavior="on-demand"/);
+  await provider.render(provider.view);
+  assert.match(provider.view.webview.html, /data-review-behavior="automatic"/);
+});
+
+test("service diagnostic and setup commands report details, copy the report, and open guides", async t => {
+  const { provider, commands, outputLogs, clipboard, openedUris, dialogs, setChoice, dispose } = setup();
+  t.after(dispose);
+  const serviceManager = provider.chat.serviceManager;
+  serviceManager.diagnose = async () => ({
+    cliVersion: "2.3.2",
+    sdkVersion: "2.3.2",
+    endpoint: "http://127.0.0.1:4096",
+    serviceVersion: "2.3.2",
+    connection: "connected",
+    eventStream: "connected",
+    capabilities: { Forms: "available", Diffs: "available", "Message queue": "unavailable" }
+  });
+  setChoice("Copy diagnostics");
+  await commands.get("opencodeCompanion.showDiagnostics")();
+  assert.match(outputLogs.join("\n"), /^Extension version: unknown\nOpenCode CLI: 2\.3\.2/m);
+  assert.match(outputLogs.join("\n"), /^Service: connected$/m);
+  assert.match(outputLogs.join("\n"), /^ {2}Message queue: unavailable$/m);
+  assert.equal(clipboard.length, 1);
+  assert.equal(clipboard[0], outputLogs.join("\n"));
+
+  setChoice("Open provider guide");
+  await commands.get("opencodeCompanion.providerLogin")();
+  assert.equal(openedUris.at(-1).toString(), "https://opencode.ai/docs/providers/");
+
+  setChoice("Open installation guide");
+  await commands.get("opencodeCompanion.installCli")();
+  assert.equal(openedUris.at(-1).toString(), "https://opencode.ai/docs/#cli");
+
+  setChoice("Show diagnostics");
+  await commands.get("opencodeCompanion.manageService")();
+  assert.ok(dialogs.some(args => Array.isArray(args[0]) &&
+    /Connected to OpenCode 2\.3\.2 at http:\/\/127\.0\.0\.1:4096/.test(args[1]?.placeHolder ?? "")));
+});
+
+test("service start and stop commands handle failures, guidance, confirmation, and success", async t => {
+  const { provider, commands, dialogs, openedUris, setChoice, dispose } = setup();
+  t.after(dispose);
+  const serviceManager = provider.chat.serviceManager;
+  let startError = new Error("CLI not found");
+  let started = 0;
+  let stopped = 0;
+  let details = {
+    cliVersion: "CLI not found", sdkVersion: "2.3.2", connection: "not found",
+    eventStream: "not started", capabilities: {}
+  };
+  serviceManager.canManageLocalService = () => true;
+  serviceManager.diagnose = async () => details;
+  serviceManager.start = async () => {
+    started++;
+    if (startError) throw startError;
+    details = { ...details, endpoint: "http://127.0.0.1:4096", serviceVersion: "2.3.2", connection: "connected" };
+    return { url: "http://127.0.0.1:4096" };
+  };
+  serviceManager.stop = async () => { stopped++; return true; };
+
+  setChoice("Install OpenCode CLI");
+  await commands.get("opencodeCompanion.startService")();
+  assert.equal(started, 1);
+  assert.ok(dialogs.some(args => args[0] === "Could not start the OpenCode service: CLI not found"));
+  assert.equal(openedUris.at(-1).toString(), "https://opencode.ai/docs/#cli");
+
+  startError = undefined;
+  setChoice(undefined);
+  await commands.get("opencodeCompanion.startService")();
+  assert.equal(started, 2);
+  assert.ok(dialogs.some(args => args[0] === "OpenCode service is ready at http://127.0.0.1:4096 (version 2.3.2)."));
+
+  dialogs.length = 0;
+  setChoice(undefined);
+  await commands.get("opencodeCompanion.stopService")();
+  assert.equal(stopped, 0);
+  assert.ok(dialogs.some(args => args[0] === "Stop the OpenCode service at http://127.0.0.1:4096? This will interrupt active conversations."));
+
+  setChoice("Stop service");
+  await commands.get("opencodeCompanion.stopService")();
+  assert.equal(stopped, 1);
+  assert.ok(dialogs.some(args => args[0] === "OpenCode service stopped."));
 });
