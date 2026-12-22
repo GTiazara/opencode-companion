@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.0
+
+- Start or check the local OpenCode service, inspect CLI and service versions and endpoints, and open guided installation and provider sign-in instructions.
+- Optionally start a supervised service and stop it cleanly on editor shutdown when configured.
+- Add an Output-channel diagnostic report with a copy action, SDK and CLI versions, observed optional APIs, service endpoint, and event-stream state.
+- Add settings for the CLI path, service endpoint, automatic startup, default model and agent, completion notifications, and automatic or on-demand diff loading.
+- Detect provider authentication failures and show the `opencode auth login` recovery step.
+
 ## 0.11.0
 
 - Ask and answer structured questions from the agent in the chat, including supported field types, conditional fields, validation, and cancellation.

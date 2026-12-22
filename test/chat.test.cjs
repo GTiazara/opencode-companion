@@ -65,7 +65,7 @@ class Element {
   focus() {}
 }
 
-function setup(locale = "en") {
+function setup(locale = "en", reviewBehavior = "automatic") {
   const ids = ["models", "history-menu", "history-button", "history-list", "history-delete-icon",
     "agent-menu", "agent-picker", "agent-name", "agent-list", "mode-build", "mode-plan",
     "conversation-title", "messages", "permissions", "forms", "status", "history-note", "error", "input", "submit", "stop", "steer", "inbox",
@@ -86,6 +86,7 @@ function setup(locale = "en") {
   const captures = new Map();
   const document = {
     documentElement: { lang: locale },
+    body: { dataset: { reviewBehavior } },
     getElementById: id => elements[id],
     createElement: () => new Element(),
     createDocumentFragment: () => Object.assign(new Element(), { fragment: true })
@@ -735,6 +736,20 @@ test("conversation review labels file status, blocks and the replacement restore
   assert.equal(restoreButton.attributes["aria-label"], "Restaurer les changements du fichier : src/ajoute.ts");
   restoreButton.click();
   assert.deepEqual({ ...posted.at(-1) }, { type: "restoreReviewFile", sessionID: "s1", path: "src/ajoute.ts" });
+});
+
+test("on-demand diff loading skips automatic review loads and follows live settings", () => {
+  const { posted, receive } = setup("en", "on-demand");
+  receive({ type: "selected", sessionID: "s1", title: "One" });
+  receive({ type: "messages", sessionID: "s1", messages: [{ id: "u1", role: "user", text: "Edit" }],
+    changeIDs: ["a1"] });
+  assert.equal(posted.some(message => message.type === "loadReview"), false);
+  receive({ type: "settings", reviewBehavior: "on-demand" });
+  assert.equal(posted.some(message => message.type === "loadReview"), false);
+  receive({ type: "settings", reviewBehavior: "automatic" });
+  assert.deepEqual({ ...posted.at(-1) }, { type: "loadReview", sessionID: "s1" });
+  receive({ type: "settings", reviewBehavior: "invalid" });
+  assert.equal(posted.at(-1).type, "loadReview");
 });
 
 test("quick change list shows per-file counts, keeps all and opens diffs", () => {

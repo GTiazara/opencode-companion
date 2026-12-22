@@ -8,9 +8,10 @@ This community extension is not affiliated with OpenCode.
 ## Requirements
 
 **The extension alone is not enough.** Install the OpenCode CLI (stable
-version 2.0.0 or newer) and start its local service. The extension does not
-start, restart or stop the service. Use VS Code or VSCodium compatible with
-VS Code API 1.102 or newer.
+version 2.0.0 or newer) and start its local service. The extension can
+optionally start a supervised local service (disabled by default) and stop it
+cleanly; otherwise start the service yourself. Use VS Code or VSCodium
+compatible with VS Code API 1.102 or newer.
 
 ### 1. Install the OpenCode CLI
 
@@ -58,6 +59,26 @@ terminal and open or reopen the chat panel.
 Choose an available model in OpenCode. If its provider requires an account
 or API key, run `opencode auth login` in a terminal and follow the prompts.
 Never share your keys in the chat.
+
+### Service and diagnostics
+
+Run **OpenCode Prompt GUI: Start or Check Service** from the Command Palette
+to see whether a compatible service is running, its version and endpoint, and
+the CLI version. The command can start a local service or open the CLI install
+guide. **Show Diagnostics** writes the extension, SDK, CLI and service versions,
+observed optional API support, endpoint and event-stream state to the
+**OpenCode Prompt GUI** Output channel; choose **Copy diagnostics** to share it.
+
+Open **Settings** and search for `opencodeCompanion` to configure the CLI path,
+an optional HTTP(S) endpoint, automatic service startup, default model and
+agent, completion notifications, automatic or on-demand diff loading, and
+whether a service started by the extension should stop when the editor closes.
+Automatic startup and shutdown are off by default. A custom endpoint is connected directly
+and cannot be started or stopped by the extension. The CLI path accepts an
+executable or a `.cmd`/`.bat` launcher; leave it empty to use `opencode` from
+your `PATH`. Managed startup uses an ephemeral local port so it can coexist
+with other OpenCode instances. To fix a provider authentication error, run
+`opencode auth login` in a terminal and retry the request.
 
 ## Usage
 

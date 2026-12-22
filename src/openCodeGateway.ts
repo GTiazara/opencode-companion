@@ -1,6 +1,21 @@
 import type { OpenCodeClient, ModelRef, SessionPromptInput } from "@opencode/client";
+import type { Endpoint } from "@opencode/client/service";
 import { readFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
+
+// @opencode/client is ESM-only while the extension is compiled to CommonJS.
+// Load it with dynamic import() so Node does not emit a static require().
+type OpenCodeModules = {
+  OpenCode: typeof import("@opencode/client").OpenCode;
+  Service: typeof import("@opencode/client/service").Service;
+  fallback: typeof import("@opencode/client/service").fallback;
+};
+let openCodeModulesPromise: Promise<OpenCodeModules> | undefined;
+export function openCodeModules(): Promise<OpenCodeModules> {
+  return openCodeModulesPromise ??= Promise.all([import("@opencode/client"), import("@opencode/client/service")])
+    .then(([client, service]) => ({ OpenCode: client.OpenCode, Service: service.Service, fallback: service.fallback }))
+    .catch(error => { openCodeModulesPromise = undefined; throw error; });
+}
 
 type LegacyServiceRegistration = {
   version: string;
@@ -72,10 +87,13 @@ export function supportsOpenCodeVersion(version: string): boolean {
 export class OpenCodeGateway {
   constructor(private readonly sdk: OpenCodeClient, private readonly directory: string) {}
 
+  static async fromEndpoint(endpoint: Endpoint, directory: string): Promise<OpenCodeGateway> {
+    const { OpenCode, Service } = await openCodeModules();
+    return new OpenCodeGateway(OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }), directory);
+  }
+
   static async discover(directory: string): Promise<OpenCodeGateway | undefined> {
-    const [{ OpenCode }, { Service, fallback }] = await Promise.all([
-      import("@opencode/client"), import("@opencode/client/service")
-    ]);
+    const { OpenCode, Service, fallback } = await openCodeModules();
     const endpoint = await Service.discover({ version: supportsOpenCodeVersion }) ??
       await discoverLegacyEndpoint(fallback());
     if (endpoint) return new OpenCodeGateway(OpenCode.make({

@@ -60,6 +60,7 @@
   };
   const outgoing = {
     status: { message: string }, error: { message: string },
+    settings: { reviewBehavior: oneOf("automatic", "on-demand") },
     sessions: { sessions: array(shape({ id: string, title: string })), truncated: boolean, query: optional(string) },
     usage: { ...session, tokens: count, cost: value => Number.isFinite(value) && value >= 0,
       context: optional(count), contextLimit: optional(count), compacting: boolean },

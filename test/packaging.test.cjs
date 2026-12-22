@@ -13,7 +13,7 @@ test("the VSIX includes runtime files and licenses, not project development file
   for (const required of [
     "package.json", "package.nls.json", "package.nls.fr.json", "l10n/bundle.l10n.fr.json",
     "README.md", "README.fr.md", "LICENSE", "THIRD_PARTY_NOTICES",
-    "dist/extension.js", "dist/chatController.js", "dist/chatWebview.js", "dist/openCodeGateway.js",
+    "dist/extension.js", "dist/chatController.js", "dist/chatWebview.js", "dist/openCodeGateway.js", "dist/serviceManager.js",
     "dist/workspaceContext.js", "dist/terminalOutput.js", "dist/codeChanges.js",
     "media/chat.js", "media/chatProtocol.js", "media/transcriptState.js", "media/chat.css", "media/icon.svg", "media/marketplace-icon.png",
     "node_modules/@opencode/client/dist/promise/index.js",

@@ -8,9 +8,10 @@ VSCodium. Cette extension communautaire n'est pas affiliée à OpenCode.
 ## Prérequis
 
 **L'extension seule ne suffit pas.** Installez le CLI OpenCode (version
-stable 2.0.0 ou supérieure) et démarrez son service local. L'extension ne
-démarre, ne redémarre et n'arrête pas ce service. Utilisez VS Code ou VSCodium
-compatible avec l'API VS Code 1.102 ou supérieure.
+stable 2.0.0 ou supérieure) et démarrez son service local. L'extension peut
+éventuellement démarrer un service local supervisé (désactivé par défaut) et
+l'arrêter proprement ; sinon, démarrez le service vous-même. Utilisez VS Code
+ou VSCodium compatible avec l'API VS Code 1.102 ou supérieure.
 
 ### 1. Installer le CLI OpenCode
 
@@ -59,6 +60,30 @@ fermer le terminal et ouvrir ou rouvrir le panneau de chat.
 Choisissez un modèle disponible dans OpenCode. Si son fournisseur exige un
 compte ou une clé API, exécutez `opencode auth login` dans un terminal et
 suivez les instructions. Ne partagez jamais vos clés dans le chat.
+
+### Service et diagnostic
+
+Exécutez **OpenCode Prompt GUI : démarrer ou vérifier le service** depuis la
+palette de commandes pour connaître l’état du service, sa version, son point de
+terminaison et la version du CLI. Cette commande peut démarrer un service local
+ou ouvrir le guide d’installation du CLI. **Afficher le diagnostic** écrit les
+versions de l’extension, du SDK, du CLI et du service, les API facultatives
+observées, le point de terminaison et l’état du flux d’événements dans le
+panneau Sortie **OpenCode Prompt GUI**. Choisissez **Copier le diagnostic** pour
+le partager.
+
+Dans les **Paramètres**, recherchez `opencodeCompanion` pour configurer le
+chemin du CLI, un point de terminaison HTTP(S) facultatif, le démarrage
+automatique, le modèle et l’agent par défaut, les notifications de fin, le
+chargement automatique ou à la demande des diffs et l’arrêt à la fermeture de
+l’éditeur d’un service démarré par l’extension. Le démarrage et l’arrêt
+automatiques sont désactivés par défaut. L’extension se connecte directement à un point de
+terminaison personnalisé et ne peut pas démarrer ni arrêter son service. Le
+chemin du CLI accepte un exécutable ou un lanceur `.cmd`/`.bat` ; laissez-le
+vide pour utiliser `opencode` depuis le `PATH`. Le démarrage géré utilise un
+port local éphémère afin de coexister avec d’autres instances d’OpenCode. Pour
+corriger une erreur d’authentification fournisseur, exécutez
+`opencode auth login` dans un terminal, puis réessayez.
 
 ## Utilisation
 

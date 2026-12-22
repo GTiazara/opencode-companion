@@ -15,6 +15,7 @@ import {
 } from "./codeChanges.js";
 import { isIncoming, type Incoming, type Outgoing, type Execution, type FormAnswer, type FormField } from "../media/chatProtocol.js";
 import { validateFormAnswer } from "./agentForms.js";
+import { isProviderAuthenticationError, type ServiceManager } from "./serviceManager.js";
 const isRunning = (execution?: Execution) => execution?.state === "running" || execution?.state === "retrying";
 const maxAttachments = 8;
 const maxDroppedFileBytes = 1_000_000;
@@ -60,6 +61,7 @@ function promptFilesFromMessage(message: UserMessage): PromptFile[] | undefined 
 
 export class Chat {
   private readonly abort = new AbortController();
+  private eventAbort = new AbortController();
   private client?: OpenCodeGateway;
   private sessionID?: string;
   private sessions = new Set<string>();
@@ -74,9 +76,12 @@ export class Chat {
   private models = new Map<string, ModelRef>();
   private agents = new Map<string, string | undefined>();
   private defaultModel?: ModelRef;
+  private fallbackModel?: ModelRef;
   private selectedModel?: ModelRef;
   private defaultAgent?: string;
   private selectedAgent?: string;
+  private lastErrorMessage?: string;
+  private lastErrorAt = 0;
   private agentsSupported = true;
   private refreshVersion = 0;
   private reviewFiles?: Map<string, FileChange>;
@@ -109,7 +114,8 @@ export class Chat {
 
   constructor(
     private readonly webview: vscode.Webview, private readonly directory: string, private readonly diff: ChangeDiff,
-    private readonly panel: { readonly visible: boolean } | undefined, private readonly reviewStorage: vscode.Memento
+    private readonly panel: { readonly visible: boolean } | undefined, private readonly reviewStorage: vscode.Memento,
+    private readonly serviceManager: ServiceManager
   ) {
     this.messageListener = webview.onDidReceiveMessage((message: unknown) => {
       if (!isIncoming(message)) {
@@ -134,8 +140,10 @@ export class Chat {
 
   dispose(): void {
     this.disposed = true;
+    this.serviceManager.setEventStream("not started");
     this.finishInitialLoad();
     this.abort.abort();
+    this.eventAbort.abort();
     this.messageListener.dispose();
   }
 
@@ -144,9 +152,55 @@ export class Chat {
   }
 
   private error(error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error);
+    const authentication = isProviderAuthenticationError(error);
+    const message = authentication
+      ? vscode.l10n.t("OpenCode could not authenticate with the provider. Run 'opencode auth login' in a terminal, then retry.")
+      : error instanceof Error ? error.message : String(error);
+    if (authentication) {
+      const now = Date.now();
+      if (message === this.lastErrorMessage && now - this.lastErrorAt < 5000) {
+        console.error("OpenCode Prompt GUI:", error);
+        return;
+      }
+      this.lastErrorMessage = message;
+      this.lastErrorAt = now;
+    }
     this.post({ type: "error", message });
     console.error("OpenCode Prompt GUI:", error);
+  }
+
+  private postSettings(): void {
+    const configured = vscode.workspace.getConfiguration("opencodeCompanion").get<string>("diffBehavior", "automatic");
+    this.post({ type: "settings", reviewBehavior: configured === "on-demand" ? "on-demand" : "automatic" });
+  }
+
+  applySettings(): void {
+    if (this.disposed) return;
+    const previousModel = this.defaultModel;
+    const previousAgent = this.defaultAgent;
+    this.updateDefaultModel();
+    this.updateDefaultAgent();
+    if (!this.sessionID) {
+      if (!this.selectedModel || this.selectedModel === previousModel) this.selectedModel = this.defaultModel;
+      if (!this.selectedAgent || this.selectedAgent === previousAgent) this.selectedAgent = this.defaultAgent;
+    }
+    this.postSettings();
+    this.postModelSelection();
+    this.postAgentSelection();
+  }
+
+  reconnect(): void {
+    if (this.disposed) return;
+    this.eventAbort.abort();
+    this.eventAbort = new AbortController();
+    this.client = undefined;
+    this.serviceManager.setEventStream("not started");
+    if (!this.ready) return;
+    const pending = this.refreshing;
+    void (pending ?? Promise.resolve()).catch(() => undefined).then(() => {
+      if (this.disposed || this.client) return;
+      return this.refresh().catch(error => this.error(error));
+    });
   }
 
   refreshOnReveal(): void {
@@ -182,9 +236,9 @@ export class Chat {
   }
 
   private async connect(): Promise<void> {
-    const gateway = await OpenCodeGateway.discover(this.directory);
-    if (!gateway) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Install stable OpenCode CLI 2.0.0 or newer (for example 'npm install -g @opencode/cli', or see https://opencode.ai/docs/#cli), run 'opencode service start', then reopen the chat."));
-    this.client = gateway;
+    const endpoint = await this.serviceManager.endpointForChat();
+    if (!endpoint) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Run 'OpenCode Prompt GUI: Start or Check Service', or use 'OpenCode Prompt GUI: Install OpenCode CLI' for setup help."));
+    this.client = await OpenCodeGateway.fromEndpoint(endpoint, this.directory);
   }
 
   private getClient(): OpenCodeGateway {
@@ -281,10 +335,16 @@ export class Chat {
     const agents = result.data.filter(agent => !agent.hidden && agent.mode !== "subagent")
       .map(agent => ({ name: agent.id, label: agent.name, description: agent.description }));
     this.agents = new Map(agents.map(agent => [agent.name, agent.label]));
-    this.defaultAgent = this.agents.has("build") ? "build" : undefined;
+    this.updateDefaultAgent();
     if (!this.selectedAgent || !this.agents.has(this.selectedAgent)) this.selectedAgent = this.defaultAgent;
     this.post({ type: "agents", agents });
     this.postAgentSelection();
+  }
+
+  private updateDefaultAgent(): void {
+    const configuredDefault = vscode.workspace.getConfiguration("opencodeCompanion").get<string>("defaultAgent", "").trim();
+    this.defaultAgent = configuredDefault && this.agents.has(configuredDefault) ? configuredDefault
+      : this.agents.has("build") ? "build" : undefined;
   }
 
   private postAgentSelection(): void {
@@ -311,10 +371,19 @@ export class Chat {
       const limit = model.limit?.context;
       return Number.isSafeInteger(limit) && limit > 0 ? [[modelKey(model), limit] as const] : [];
     }));
-    this.defaultModel = defaultResult.data ? { id: defaultResult.data.id, providerID: defaultResult.data.providerID } : undefined;
+    this.fallbackModel = defaultResult.data ? { id: defaultResult.data.id, providerID: defaultResult.data.providerID } : undefined;
+    this.updateDefaultModel();
     if (!this.selectedModel) this.selectedModel = this.defaultModel;
     this.post({ type: "models", models });
     this.postModelSelection();
+  }
+
+  private updateDefaultModel(): void {
+    const configuredModel = vscode.workspace.getConfiguration("opencodeCompanion").get<string>("defaultModel", "").trim();
+    const [configuredProvider, ...configuredID] = configuredModel.split("/");
+    const configured = configuredProvider && configuredID.length
+      ? { providerID: configuredProvider, id: configuredID.join("/") } : undefined;
+    this.defaultModel = configured && this.models.has(modelKey(configured)) ? configured : this.fallbackModel;
   }
 
   private postModelSelection(): void {
@@ -437,6 +506,7 @@ export class Chat {
 
   private async loadDiff(sessionID: string, from: string, to: string) {
     const result = await this.getClient().sessionDiff(sessionID, from, to);
+    this.serviceManager.noteCapability("Diffs", result ? "available" : "unavailable");
     if (!result) throw new Error(vscode.l10n.t("File diffs are not available from this OpenCode service."));
     return result;
   }
@@ -734,11 +804,13 @@ export class Chat {
         } as FormField))
       }));
       this.forms = new Map(views.map(form => [form.id, form.fields]));
+      this.serviceManager.noteCapability("Forms", "available");
       this.post({ type: "forms", sessionID, supported: true, forms: views });
     } catch (error) {
       if (this.disposed || sessionID !== this.sessionID || version !== this.formVersion) return;
       if (!isMissingApi(error)) throw error;
       this.forms.clear();
+      this.serviceManager.noteCapability("Forms", "unavailable");
       console.warn("OpenCode Prompt GUI: interactive forms are not supported by this OpenCode service.");
       this.post({ type: "forms", sessionID, supported: false, forms: [] });
     }
@@ -751,6 +823,7 @@ export class Chat {
       if (this.disposed || sessionID !== this.sessionID || version !== this.inboxVersion) return;
       const userItems = items.filter(item => item.type === "user");
       this.inboxAvailable = true;
+      this.serviceManager.noteCapability("Message queue", "available");
       this.inboxItems = new Set(userItems.map(item => item.id));
       this.post({ type: "inbox", sessionID, supported: true,
         items: userItems.map(item => ({ id: item.id, text: item.payload.text, delivery: item.delivery })) });
@@ -760,6 +833,7 @@ export class Chat {
       this.inboxAvailable = false;
       this.post({ type: "inbox", sessionID, supported: false, items: [] });
       if (isMissingApi(error)) {
+        this.serviceManager.noteCapability("Message queue", "unavailable");
         this.error(new Error(vscode.l10n.t("The message queue is not supported by this OpenCode service.")));
         return;
       }
@@ -964,6 +1038,7 @@ export class Chat {
   }
 
   private async notifyCompletion(sessionID: string, failed: boolean): Promise<void> {
+    if (!vscode.workspace.getConfiguration("opencodeCompanion").get<boolean>("notifications", true)) return;
     const title = this.sessionTitles.get(sessionID) ?? vscode.l10n.t("Untitled conversation");
     const open = vscode.l10n.t("Open");
     const choice = failed
@@ -980,6 +1055,7 @@ export class Chat {
         this.initialSessionID = message.sessionID;
       }
       this.ready = true;
+      this.postSettings();
       try {
         await this.refresh();
       } finally {
@@ -1371,14 +1447,17 @@ export class Chat {
   }
 
   private async events(): Promise<void> {
-    for await (const update of subscribeWithReconnect(() => this.getClient(), () => this.connect(), this.abort.signal)) {
+    this.serviceManager.setEventStream("connecting");
+    for await (const update of subscribeWithReconnect(() => this.getClient(), () => this.connect(), this.eventAbort.signal)) {
       if (update.type === "disconnected") {
+        this.serviceManager.setEventStream("reconnecting");
         this.error("error" in update ? update.error : new Error(vscode.l10n.t("Event stream interrupted.")));
         this.post({ type: "status", message: vscode.l10n.t("Disconnected - retrying in 3 seconds") });
         continue;
       }
       const { event } = update;
       if (event.type === "server.connected") {
+        this.serviceManager.setEventStream("connected");
         this.post({ type: "status", message: vscode.l10n.t("Connected") });
         if (this.sessionID) {
           const sessionID = this.sessionID;
@@ -1412,6 +1491,9 @@ export class Chat {
             started: previous?.started, ended: event.created ?? Date.now(),
             detail: event.type === "session.execution.failed" ? event.data.error.message : undefined
           });
+          if (event.type === "session.execution.failed" && isProviderAuthenticationError(event.data.error)) {
+            this.error(event.data.error);
+          }
           if (event.type !== "session.execution.interrupted" && isRunning(previous) && this.panel && !this.panel.visible) {
             void this.notifyCompletion(sessionID, event.type === "session.execution.failed").catch(error => this.error(error));
           }

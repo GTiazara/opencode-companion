@@ -3,5 +3,22 @@
   "view.explorerDrop": "Contexte OpenCode",
   "command.open": "OpenCode Prompt GUI: ouvrir le chat",
   "command.chooseFolder": "OpenCode Prompt GUI: choisir le dossier",
-  "command.showUpdate": "OpenCode Prompt GUI : mise à jour de l’extension disponible"
+  "command.showUpdate": "OpenCode Prompt GUI : mise à jour de l’extension disponible",
+  "command.manageService": "OpenCode Prompt GUI : démarrer ou vérifier le service",
+  "command.startService": "OpenCode Prompt GUI : démarrer le service",
+  "command.stopService": "OpenCode Prompt GUI : arrêter le service",
+  "command.showDiagnostics": "OpenCode Prompt GUI : afficher le diagnostic",
+  "command.installCli": "OpenCode Prompt GUI : installer le CLI OpenCode",
+  "command.providerLogin": "OpenCode Prompt GUI : aide à la connexion du fournisseur",
+  "configuration.title": "OpenCode Prompt GUI",
+  "configuration.cliPath": "Chemin vers l’exécutable OpenCode ou un lanceur .cmd/.bat. Laissez vide pour utiliser « opencode » depuis le PATH.",
+  "configuration.endpoint": "Point de terminaison HTTP ou HTTPS facultatif. S’il est défini, l’extension s’y connecte directement et ne peut pas démarrer ni arrêter ce service.",
+  "configuration.autoStart": "Démarrer automatiquement le service OpenCode géré à l’ouverture du chat si aucun service local compatible ne fonctionne.",
+  "configuration.stopOnDeactivate": "Arrêter le service à la fermeture de l’éditeur uniquement si cette extension l’a démarré ; cela peut interrompre d’autres clients du service.",
+  "configuration.defaultModel": "Modèle par défaut des nouvelles conversations, au format providerID/modelID. Laissez vide pour utiliser le modèle par défaut d’OpenCode.",
+  "configuration.defaultAgent": "Agent par défaut des nouvelles conversations. Laissez vide pour utiliser Build lorsqu’il est disponible.",
+  "configuration.notifications": "Afficher une notification lorsqu’une réponse se termine pendant que le chat est masqué.",
+  "configuration.diffBehavior": "Choisir quand la revue de conversation charge les diffs.",
+  "configuration.diffBehavior.automatic": "Charger automatiquement la revue des fichiers modifiés après une réponse.",
+  "configuration.diffBehavior.onDemand": "Charger la revue des fichiers modifiés uniquement à l’ouverture du menu de revue."
 }

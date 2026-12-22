@@ -59,6 +59,10 @@ test("snapshots and stream updates validate their nested data", () => {
     { key: "choice", type: "unknown" }
   ] }] }), false);
   assert.equal(isOutgoing({ type: "inbox", sessionID: "s1", supported: true, items: [{ id: "q", text: "hi", delivery: "bad" }] }), false);
+  assert.ok(isOutgoing({ type: "settings", reviewBehavior: "automatic" }));
+  assert.ok(isOutgoing({ type: "settings", reviewBehavior: "on-demand" }));
+  assert.equal(isOutgoing({ type: "settings", reviewBehavior: "manual" }), false);
+  assert.equal(isOutgoing({ type: "settings" }), false);
   assert.ok(isOutgoing({ type: "selected", sessionID: "s1", title: "Conversation" }));
   assert.equal(isOutgoing({ type: "selected", sessionID: "s1" }), false);
   assert.equal(isOutgoing({ ...message, part: { ...part, ordinal: "0" } }), false);
