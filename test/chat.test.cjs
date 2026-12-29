@@ -75,7 +75,7 @@ function setup(locale = "en", reviewBehavior = "automatic") {
     "quick-review-keep", "quick-review-open",
     "copy-status", "attachments", "attachment-status",
     "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions",
-    "fork", "compact", "export", "archive", "history-search", "usage"];
+    "fork", "compact", "export", "archive", "history-search", "history-archived-toggle", "history-more", "usage"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
   elements["history-delete-icon"].content = { cloneNode: () => new Element() };
   elements["file-suggestions"].hidden = true;
@@ -98,11 +98,18 @@ function setup(locale = "en", reviewBehavior = "automatic") {
   const translate = value => translations[value] ?? value;
   const chatL10n = Object.fromEntries(Object.entries({
     newConversation: "New conversation", emptyHistory: "No conversations yet.", noAgent: "No agent available",
+    attentionRequired: "Action required",
     deleteFromHistory: "Delete conversation: {0}",
+    unarchiveFromHistory: "Unarchive conversation: {0}",
+    archived: "Archived", showArchived: "Show archived conversations", showRecent: "Show recent conversations",
+    loadMoreSessions: "Load more conversations", archive: "Archive conversation",
+    unarchive: "Unarchive conversation",
     removeAttachment: "Remove attachment: {0}", noFilesFound: "No matching workspace files.",
     noAgents: "No agents available", noModelSelected: "No model selected",
     noModels: "No models available", unavailableModel: "{0} (unavailable)", you: "You",
-    permissionRequested: "Permission requested: {0}", allowOnce: "Allow once", reject: "Reject",
+    permissionRequested: "Permission requested: {0}", allowOnce: "Allow once",
+    alwaysAllowSession: "Always allow in this session", alwaysAllowWorkspace: "Always allow in this workspace",
+    reject: "Reject",
     agentQuestions: "Questions from the agent", submitAnswers: "Submit answers", cancelQuestion: "Cancel question",
     required: "Required", customAnswer: "Other", selectAtLeast: "Select at least {0} options.",
     selectAtMost: "Select at most {0} options.",
@@ -121,6 +128,7 @@ function setup(locale = "en", reviewBehavior = "automatic") {
     loadingChanges: "Loading changes...", noConversationChanges: "No changes in this conversation.",
     added: "Added", modified: "Modified", deleted: "Deleted", openFileDiff: "Open file diff",
     incompleteDiff: "The full diff is unavailable.", noTextDiff: "No text diff is available.",
+    ignoredByGit: "Ignored by Git",
     blockSummary: "Line {0} (+{1} / −{2})", keep: "Keep", reviewed: "Reviewed",
     markFileReviewed: "Mark file as reviewed: {0}", markFileUnreviewed: "Mark file as not reviewed: {0}",
     markBlockReviewed: "Mark block as reviewed: {0}, {1}",
@@ -261,6 +269,7 @@ test("slash suggestions insert a command and keep its arguments editable", async
   receive({ type: "commandSuggestions", query: "rev", commands: [{ name: "review", description: "Review code" }] });
   elements["file-suggestions"].children[0].click();
   assert.equal(elements.input.value, "/review ");
+  assert.deepEqual({ ...posted.at(-1) }, { type: "saveDraft", text: "/review ", sessionID: "s1" });
 });
 
 test("reasoning and tools share the transcript in order and stay plain text", () => {
@@ -312,6 +321,7 @@ test("workspace mentions become removable attachments included with the prompt",
   receive({ type: "fileSuggestions", query: "src/app", paths: ["src/app.ts"] });
   elements["file-suggestions"].children[0].click();
   assert.equal(elements.input.value, "Inspect @src/app.ts ");
+  assert.deepEqual({ ...posted.at(-2) }, { type: "saveDraft", text: "Inspect @src/app.ts ", sessionID: "s1" });
   assert.equal(posted.at(-1).type, "attachWorkspaceFile");
   assert.equal(posted.at(-1).sessionID, "s1");
   assert.equal(posted.at(-1).path, "src/app.ts");
@@ -341,21 +351,28 @@ test("Explorer drops keep the draft and do not finish an in-flight chat attachme
 
 test("permission actions carry the requested decision without interpreting resources as HTML", () => {
   const { elements, posted, receive } = setup();
-  receive({ type: "permissions", permissions: [{ id: "p1", action: "shell", resources: ["<script>"] }] });
+  receive({ type: "selected", sessionID: "s1", title: "Conversation 1" });
+  receive({ type: "permissions", sessionID: "s1", permissions: [{ id: "p1", action: "shell", resources: ["<script>"] }] });
   const section = elements.permissions.children[0];
   assert.equal(section.children[1].textContent, "<script>");
   section.children[2].listeners.click();
-  assert.equal(posted.at(-1).type, "permission");
-  assert.equal(posted.at(-1).requestID, "p1");
-  assert.equal(posted.at(-1).decision, "once");
+  assert.deepEqual({ ...posted.at(-1) }, { type: "permission", requestID: "p1", decision: "once", sessionID: "s1" });
   section.children[3].listeners.click();
-  assert.equal(posted.at(-1).decision, "reject");
+  assert.deepEqual({ ...posted.at(-1) }, { type: "permission", requestID: "p1", decision: "always", scope: "session", sessionID: "s1" });
+  section.children[4].listeners.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "permission", requestID: "p1", decision: "always", scope: "workspace", sessionID: "s1" });
+  section.children[5].listeners.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "permission", requestID: "p1", decision: "reject", sessionID: "s1" });
+  receive({ type: "permissions", sessionID: "other", permissions: [{ id: "p2", action: "write", resources: [] }] });
+  assert.equal(elements.permissions.children[0].children[1].textContent, "<script>");
 });
 
 test("dynamic chat labels follow the editor language", () => {
   for (const [locale, expected] of [
-    ["en", ["No conversations yet.", "No models available", "Permission requested: shell", "Allow once", "Reject", "You"]],
-    ["fr", ["Aucune conversation pour le moment.", "Aucun modèle disponible", "Autorisation demandée : shell", "Autoriser une fois", "Refuser", "Vous"]]
+    ["en", ["No conversations yet.", "No models available", "Permission requested: shell", "Allow once",
+      "Always allow in this session", "Always allow in this workspace", "Reject", "You"]],
+    ["fr", ["Aucune conversation pour le moment.", "Aucun modèle disponible", "Autorisation demandée : shell", "Autoriser une fois",
+      "Toujours autoriser dans cette session", "Toujours autoriser dans cet espace de travail", "Refuser", "Vous"]]
   ]) {
     const { elements, receive } = setup(locale);
     receive({ type: "sessions", sessions: [], truncated: false });
@@ -366,7 +383,8 @@ test("dynamic chat labels follow the editor language", () => {
     assert.deepEqual([
       elements["history-list"].children[0].textContent, elements.models.children[0].textContent,
       section.children[0].textContent, section.children[2].textContent,
-      section.children[3].textContent, elements.messages.children[0].children[0].textContent
+      section.children[3].textContent, section.children[4].textContent,
+      section.children[5].textContent, elements.messages.children[0].children[0].textContent
     ], expected);
   }
 });
@@ -459,14 +477,124 @@ test("Escape stops the active response", () => {
   assert.equal(elements.stop.disabled, true);
 });
 
+test("history rows show a localized attention badge for waiting conversations", () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "sessions", sessions: [
+    { id: "s1", title: "First" },
+    { id: "s2", title: "Second", attention: true }
+  ], truncated: false });
+  const rows = () => elements["history-list"].children.filter(row => row.getAttribute("role") === "group");
+  assert.equal(rows()[0].children.length, 2);
+  assert.equal(rows()[1].children.length, 3);
+  assert.equal(rows()[1].children[0].textContent, "Second");
+  assert.equal(rows()[1].children[1].className, "history-attention");
+  assert.equal(rows()[1].children[1].textContent, "Action required");
+  assert.equal(rows()[1].children[1].getAttribute("title"), "Action required");
+  assert.equal(rows()[1].children[1].getAttribute("aria-label"), "Action required");
+
+  receive({ type: "sessionAttention", sessionID: "s1", attention: true });
+  assert.equal(rows()[0].children[1].textContent, "Action required");
+  receive({ type: "sessionAttention", sessionID: "s2", attention: false });
+  assert.equal(rows()[1].children.length, 2);
+  rows()[0].children[0].click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "select", sessionID: "s1" });
+
+  const french = setup("fr");
+  french.receive({ type: "sessions", sessions: [{ id: "s1", title: "Un", attention: true }], truncated: false });
+  assert.equal(french.elements["history-list"].children[0].children[1].textContent, "Action requise");
+});
+
 test("the history limit notice does not replace connection status and clears after refresh", () => {
   const { elements, receive } = setup();
   receive({ type: "status", message: "Connecté" });
   receive({ type: "sessions", sessions: [], truncated: true });
   assert.equal(elements.status.textContent, "Connecté");
   assert.equal(elements["history-note"].hidden, false);
+  assert.equal(elements["history-more"].hidden, false);
   receive({ type: "sessions", sessions: [], truncated: false });
   assert.equal(elements["history-note"].hidden, true);
+  assert.equal(elements["history-more"].hidden, true);
+});
+
+test("history paginates, toggles archives, and restores archived conversations", () => {
+  const { elements, posted, receive } = setup();
+  assert.equal(elements["history-archived-toggle"].textContent, "Show archived conversations");
+  assert.equal(elements["history-archived-toggle"].getAttribute("aria-pressed"), "false");
+  assert.equal(elements["history-more"].hidden, true);
+
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "Recent" }], truncated: true });
+  assert.equal(elements["history-more"].hidden, false);
+  assert.equal(elements["history-note"].hidden, false);
+  elements["history-more"].listeners.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "loadMoreSessions" });
+
+  elements["history-archived-toggle"].listeners.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "archivedSessions", archived: true });
+  receive({ type: "sessions", sessions: [{ id: "a1", title: "Old" }], truncated: false, archived: true });
+  assert.equal(elements["history-archived-toggle"].textContent, "Show recent conversations");
+  assert.equal(elements["history-archived-toggle"].getAttribute("aria-pressed"), "true");
+  assert.equal(elements["history-more"].hidden, true);
+  const row = elements["history-list"].children[0];
+  assert.equal(row.children[0].textContent, "Old");
+  assert.equal(row.children[1].className, "history-archived");
+  assert.equal(row.children[1].textContent, "Archived");
+  assert.equal(row.children[1].getAttribute("aria-label"), "Archived");
+  assert.equal(row.children[2].className, "icon-button history-restore");
+  assert.equal(row.children[2].getAttribute("aria-label"), "Unarchive conversation: Old");
+  row.children[2].listeners.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "unarchive", sessionID: "a1" });
+  assert.equal(elements["history-archived-toggle"].disabled, true);
+  receive({ type: "sessionActionFinished" });
+  assert.equal(elements["history-archived-toggle"].disabled, false);
+
+  receive({ type: "selected", sessionID: "a1", title: "Old", archived: true });
+  assert.equal(elements.archive.textContent, "Unarchive conversation");
+  elements.archive.listeners.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "unarchive", sessionID: "a1" });
+  receive({ type: "sessionActionFinished" });
+  receive({ type: "selected", sessionID: "s1", title: "Recent" });
+  assert.equal(elements.archive.textContent, "Archive conversation");
+  elements.archive.listeners.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "archive", sessionID: "s1" });
+  receive({ type: "sessionActionFinished" });
+
+  receive({ type: "sessions", sessions: [{ id: "a1", title: "Old" }], truncated: false, archived: true });
+  receive({ type: "archivedChanged", sessionID: "a1", archived: false });
+  assert.equal(elements["history-list"].children.filter(child => child.getAttribute("role") === "group").length, 0);
+  receive({ type: "selected", sessionID: "a1", title: "Old", archived: true });
+  receive({ type: "archivedChanged", sessionID: "a1", archived: false });
+  assert.equal(elements.archive.textContent, "Archive conversation");
+  assert.equal(elements.archive.disabled, false);
+
+  receive({ type: "selected", sessionID: "s1", title: "Recent", archived: true });
+  receive({ type: "deleted", sessionID: "s1" });
+  assert.equal(elements.archive.textContent, "Archive conversation");
+});
+
+test("history archive, pagination, and restore labels are localized in French", () => {
+  const { elements, receive } = setup("fr");
+  assert.equal(elements["history-archived-toggle"].textContent, "Afficher les conversations archivées");
+  receive({ type: "sessions", sessions: [{ id: "a1", title: "Ancienne" }], truncated: true, archived: true });
+  assert.equal(elements["history-archived-toggle"].textContent, "Afficher les conversations récentes");
+  assert.equal(elements["history-more"].textContent, "Charger plus de conversations");
+  const row = elements["history-list"].children[0];
+  assert.equal(row.children[1].textContent, "Archivée");
+  assert.equal(row.children[2].getAttribute("aria-label"), "Désarchiver la conversation : Ancienne");
+  receive({ type: "selected", sessionID: "a1", title: "Ancienne", archived: true });
+  assert.equal(elements.archive.textContent, "Désarchiver la conversation");
+});
+
+test("toggling archived history while searching restarts the active search in the new mode", async () => {
+  const { elements, posted } = setup();
+  elements["history-search"].value = "  Old ";
+  elements["history-search"].listeners.input();
+  elements["history-archived-toggle"].listeners.click();
+  assert.deepEqual(posted.slice(-2).map(message => ({ ...message })), [
+    { type: "archivedSessions", archived: true },
+    { type: "searchSessions", query: "Old" }
+  ]);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(posted.filter(message => message.type === "searchSessions").length, 1);
 });
 
 test("delete keeps the conversation on cancellation and clears it only after success", () => {
@@ -849,4 +977,109 @@ test("messages preload the quick change list quietly and allow retrying an unava
   assert.equal(elements["quick-review"].hidden, false);
   assert.equal(elements["quick-review-summary"].textContent, "1 file changed");
   assert.deepEqual(elements["quick-review-totals"].children.map(child => child.textContent), ["+1", "−1"]);
+});
+
+test("ignored files show a localized badge and hide undo when the change cannot be undone safely", () => {
+  const { elements, receive } = setup("fr");
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "Un" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1", title: "Un" });
+  const files = [{
+    path: "logs/debug.log", status: "added", additions: 1, deletions: 0,
+    textDiff: true, complete: true, reviewed: false, restoreAvailable: false,
+    ignored: true, undoable: false,
+    blocks: [{ id: "b1", line: 1, additions: 1, deletions: 0, reviewed: false }]
+  }, {
+    path: "logs/out.txt", status: "modified", additions: 1, deletions: 1,
+    textDiff: true, complete: true, reviewed: false, restoreAvailable: false,
+    ignored: true,
+    blocks: [{ id: "b2", line: 1, additions: 1, deletions: 1, reviewed: false }]
+  }];
+  receive({ type: "conversationChanges", sessionID: "s1", files });
+  const [first, second] = elements["quick-review-files"].children;
+  assert.deepEqual(first.children.map(child => child.className),
+    ["quick-review-file-main", "quick-review-check"], "An unundoable ignored file has no undo action.");
+  assert.equal(first.children[0].children[2].className, "ignored-badge");
+  assert.equal(first.children[0].children[2].textContent, "Ignoré par Git");
+  assert.equal(first.children[0].children[3].textContent, "logs");
+  assert.equal(second.children.length, 3, "A safely undoable ignored file keeps its undo action.");
+  assert.equal(second.children[0].children[2].textContent, "Ignoré par Git");
+  assert.equal(second.children[1].attributes["aria-label"], "Annuler les changements du fichier : logs/out.txt");
+
+  const folder = elements["review-files"].children[0];
+  assert.equal(folder.children[0].textContent, "logs");
+  const [debugRow, outRow] = folder.children[1].children;
+  const [debugOpen, debugInfo, debugDecision, debugBlock] = debugRow.children;
+  assert.equal(debugOpen.children[0].className, "ignored-badge");
+  assert.equal(debugOpen.children[0].textContent, "Ignoré par Git");
+  assert.equal(debugInfo.textContent, "Ajouté · Ouvrir le diff du fichier");
+  assert.equal(debugDecision.textContent, "Garder");
+  assert.equal(debugBlock.children.length, 2, "An unundoable ignored file hides block undo.");
+  const [outOpen, , , outUndo] = outRow.children;
+  assert.equal(outOpen.children[0].textContent, "Ignoré par Git");
+  assert.equal(outUndo.attributes["aria-label"], "Annuler les changements du fichier : logs/out.txt");
+  assert.equal(outRow.children[4].children.length, 3);
+});
+
+test("per-response file lists mark ignored files with a badge", () => {
+  const { elements, posted, receive } = setup("fr");
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "Un" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1", title: "Un" });
+  receive({ type: "messages", sessionID: "s1", messages: [{
+    id: "a1", role: "assistant", parts: [{ type: "text", ordinal: 0, text: "Done", complete: true }]
+  }], changeIDs: ["a1"] });
+  const article = elements.messages.children[0];
+  const details = article.children.find(child => child.className === "activity");
+  assert.ok(details);
+  details.open = true;
+  details.isConnected = true;
+  posted.length = 0;
+  details.listeners.toggle();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "responseChanges", sessionID: "s1", messageID: "a1" });
+  receive({ type: "responseChanges", sessionID: "s1", messageID: "a1", files: [
+    { path: "logs/debug.log", additions: 1, deletions: 0, textDiff: true, ignored: true },
+    { path: "src/app.ts", additions: 1, deletions: 1, textDiff: true }
+  ] });
+  const list = details.children[1];
+  const ignoredRow = list.children[0];
+  assert.equal(ignoredRow.children[0].className, "ignored-badge");
+  assert.equal(ignoredRow.children[0].textContent, "Ignoré par Git");
+  assert.equal(ignoredRow.textContent, "logs/debug.log (+1 / −0)");
+  assert.equal(list.children[1].children.length, 0, "Regular files keep their existing list row.");
+});
+
+test("conversation drafts save input and restore text and attachments per conversation", () => {
+  const { elements, posted, receive } = setup();
+  receive({ type: "sessions", sessions: [{ id: "s1", title: "One" }, { id: "s2", title: "Two" }], truncated: false });
+  receive({ type: "selected", sessionID: "s1", title: "One" });
+  receive({ type: "attachmentAdded", id: "file-1", label: "src/app.ts", kind: "file" });
+  elements.input.value = "Draft one";
+  elements.input.selectionStart = elements.input.selectionEnd = elements.input.value.length;
+  posted.length = 0;
+  elements.input.listeners.input();
+  assert.deepEqual({ ...posted.find(message => message.type === "saveDraft") },
+    { type: "saveDraft", text: "Draft one", sessionID: "s1" });
+
+  receive({ type: "selected", sessionID: "s2", title: "Two" });
+  assert.equal(elements.input.value, "");
+  assert.equal(elements.attachments.children.length, 0);
+
+  receive({ type: "draft", sessionID: "s2", text: "Draft two", attachments: [{ id: "a2", label: "@brief.md" }] });
+  assert.equal(elements.input.value, "Draft two");
+  assert.equal(elements.attachments.children.length, 1);
+  assert.equal(elements.attachments.children[0].children[0].textContent, "@brief.md");
+
+  receive({ type: "draft", sessionID: "s2", text: "Updated" });
+  assert.equal(elements.input.value, "Updated");
+  assert.equal(elements.attachments.children.length, 1, "A draft without attachments keeps the current ones.");
+
+  receive({ type: "draft", sessionID: "s1", text: "Ignored" });
+  assert.equal(elements.input.value, "Updated");
+
+  receive({ type: "selected", sessionID: "s2", title: "Two", preserveAttachments: true });
+  assert.equal(elements.input.value, "Updated");
+  assert.equal(elements.attachments.children.length, 1);
+
+  receive({ type: "deleted", sessionID: "s2" });
+  assert.equal(elements.input.value, "");
+  assert.equal(elements.attachments.children.length, 0);
 });

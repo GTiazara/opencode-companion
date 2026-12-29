@@ -21,13 +21,29 @@ test("commands require the fields of their own variant", () => {
   assert.equal(isIncoming({ type: "agent", sessionID: "s1" }), false);
   assert.ok(isIncoming({ type: "rename", sessionID: "s1" }));
   assert.equal(isIncoming({ type: "permission", requestID: "p", decision: "unknown" }), false);
+  assert.ok(isIncoming({ type: "permission", requestID: "p", decision: "always", scope: "workspace", sessionID: "s1" }));
+  assert.ok(isIncoming({ type: "permission", requestID: "p", decision: "always", scope: "session" }));
+  assert.equal(isIncoming({ type: "permission", requestID: "p", decision: "always", scope: "global" }), false);
+  assert.equal(isIncoming({ type: "permission", requestID: "p", decision: "once", scope: "session" }), true);
   assert.ok(isIncoming({ type: "formReply", sessionID: "s1", formID: "f1", answer: { name: "Ada", enabled: true, tags: ["a"] } }));
   assert.equal(isIncoming({ type: "formReply", sessionID: "s1", formID: "f1", answer: { tags: [1] } }), false);
   assert.ok(isIncoming({ type: "formCancel", sessionID: "s1", formID: "f1" }));
   assert.ok(isIncoming({ type: "editMessage", sessionID: "s1", messageID: "m1" }));
   assert.equal(isIncoming({ type: "editMessage", sessionID: "s1" }), false);
   assert.ok(isIncoming({ type: "searchSessions", query: "bug" }));
+  assert.ok(isIncoming({ type: "saveDraft", text: "Draft" }));
+  assert.ok(isIncoming({ type: "saveDraft", text: "Draft", sessionID: "s1" }));
+  assert.equal(isIncoming({ type: "saveDraft" }), false);
+  assert.equal(isIncoming({ type: "saveDraft", text: 42 }), false);
+  assert.equal(isIncoming({ type: "saveDraft", text: "Draft", sessionID: 2 }), false);
   assert.equal(isIncoming({ type: "archive" }), false);
+  assert.ok(isIncoming({ type: "unarchive", sessionID: "s1" }));
+  assert.equal(isIncoming({ type: "unarchive" }), false);
+  assert.ok(isIncoming({ type: "loadMoreSessions" }));
+  assert.ok(isIncoming({ type: "archivedSessions" }));
+  assert.ok(isIncoming({ type: "archivedSessions", archived: true }));
+  assert.ok(isIncoming({ type: "archivedSessions", archived: false }));
+  assert.equal(isIncoming({ type: "archivedSessions", archived: "yes" }), false);
   assert.ok(isIncoming({ type: "loadReview", sessionID: "s1" }));
   assert.ok(isIncoming({ type: "loadReview", sessionID: "s1", background: true }));
   assert.equal(isIncoming({ type: "loadReview", sessionID: "s1", background: "yes" }), false);
@@ -65,6 +81,10 @@ test("snapshots and stream updates validate their nested data", () => {
   assert.equal(isOutgoing({ type: "settings" }), false);
   assert.ok(isOutgoing({ type: "selected", sessionID: "s1", title: "Conversation" }));
   assert.equal(isOutgoing({ type: "selected", sessionID: "s1" }), false);
+  assert.ok(isOutgoing({ type: "draft", sessionID: "s1", text: "Draft" }));
+  assert.ok(isOutgoing({ type: "draft", sessionID: "s1", text: "Draft", attachments: [{ id: "a1", label: "src/app.ts" }] }));
+  assert.equal(isOutgoing({ type: "draft", sessionID: "s1", text: "Draft", attachments: [{ id: "a1" }] }), false);
+  assert.equal(isOutgoing({ type: "draft", sessionID: "s1", text: "Draft", attachments: "src/app.ts" }), false);
   assert.equal(isOutgoing({ ...message, part: { ...part, ordinal: "0" } }), false);
   assert.equal(isOutgoing({ type: "messages", sessionID: "s1", messages: [{ role: "assistant", id: "m1" }] }), false);
   const usage = { type: "usage", sessionID: "s1", tokens: 10, cost: 0.01, compacting: false };
@@ -72,11 +92,36 @@ test("snapshots and stream updates validate their nested data", () => {
   assert.equal(isOutgoing({ ...usage, tokens: 1.5 }), false);
   assert.equal(isOutgoing({ ...usage, cost: -1 }), false);
   assert.equal(isOutgoing({ type: "sessions", sessions: [], truncated: false, query: 3 }), false);
+  assert.ok(isOutgoing({ type: "sessions", sessions: [{ id: "s1", title: "One", attention: true }], truncated: false }));
+  assert.equal(isOutgoing({ type: "sessions", sessions: [{ id: "s1", title: "One", attention: "yes" }], truncated: false }), false);
+  assert.ok(isOutgoing({ type: "sessionAttention", sessionID: "s1", attention: true }));
+  assert.ok(isOutgoing({ type: "sessionAttention", sessionID: "s1", attention: false }));
+  assert.equal(isOutgoing({ type: "sessionAttention", sessionID: "s1" }), false);
+  assert.ok(isOutgoing({ type: "sessions", sessions: [], truncated: false, archived: true }));
+  assert.equal(isOutgoing({ type: "sessions", sessions: [], truncated: false, archived: "yes" }), false);
+  assert.ok(isOutgoing({ type: "selected", sessionID: "s1", title: "Conversation", archived: true }));
+  assert.equal(isOutgoing({ type: "selected", sessionID: "s1", title: "Conversation", archived: "yes" }), false);
+  assert.ok(isOutgoing({ type: "archivedChanged", sessionID: "s1", archived: true }));
+  assert.ok(isOutgoing({ type: "archivedChanged", sessionID: "s1", archived: false }));
+  assert.equal(isOutgoing({ type: "archivedChanged", sessionID: "s1" }), false);
+  assert.equal(isOutgoing({ type: "archivedChanged", archived: true }), false);
   const reviewFile = {
     path: "src/app.ts", status: "modified", additions: 2, deletions: 1, textDiff: true,
     complete: true, reviewed: false, restoreAvailable: false, blocks: []
   };
   assert.ok(isOutgoing({ type: "conversationChanges", sessionID: "s1", files: [reviewFile] }));
+  assert.ok(isOutgoing({ type: "conversationChanges", sessionID: "s1",
+    files: [{ ...reviewFile, ignored: true, undoable: false }] }));
+  assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1",
+    files: [{ ...reviewFile, ignored: "yes" }] }), false);
+  assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1",
+    files: [{ ...reviewFile, undoable: "no" }] }), false);
+  assert.ok(isOutgoing({ type: "responseChanges", sessionID: "s1", messageID: "a1", files: [
+    { path: "ignored.log", additions: 1, deletions: 0, textDiff: true, ignored: true }
+  ] }));
+  assert.equal(isOutgoing({ type: "responseChanges", sessionID: "s1", messageID: "a1", files: [
+    { path: "ignored.log", additions: 1, deletions: 0, textDiff: true, ignored: "yes" }
+  ] }), false);
   assert.ok(isOutgoing({ type: "conversationChanges", sessionID: "s1", files: [{
     ...reviewFile, blocks: [{ id: "block-1", line: 1, additions: 1, deletions: 1, reviewed: true }]
   }] }));

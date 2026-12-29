@@ -71,7 +71,8 @@ observed optional API support, endpoint and event-stream state to the
 
 Open **Settings** and search for `opencodeCompanion` to configure the CLI path,
 an optional HTTP(S) endpoint, automatic service startup, default model and
-agent, completion notifications, automatic or on-demand diff loading, and
+agent, notifications for completed responses and waiting conversations,
+automatic or on-demand diff loading, and
 whether a service started by the extension should stop when the editor closes.
 Automatic startup and shutdown are off by default. A custom endpoint is connected directly
 and cannot be started or stopped by the extension. The CLI path accepts an
@@ -88,11 +89,15 @@ with other OpenCode instances. To fix a provider authentication error, run
 3. Choose an agent from the header button. The composer's **Build** and
    **Plan** shortcuts change the same selection when those modes are available.
    Select the model in the composer as well.
-4. Use **History** to find conversations. Each row has a trash button that
-   deletes the conversation after confirmation without opening it. The **⋯**
-   menu lets you rename or delete the selected conversation. The **↻** button
-   refreshes conversations and models; **+** starts a new conversation.
-   Only one menu can be open at a time.
+4. Use **History** to find conversations. Rows with a pending permission request
+   or question in another conversation show an **Action required** badge. Use
+   **Show archived conversations** to browse archived conversations and
+   **Load more conversations** when OpenCode reports another page. Each row has
+   a trash button that deletes the conversation after confirmation without
+   opening it; archived rows also offer an unarchive button. The **⋯** menu lets
+   you rename, archive or unarchive, or delete the selected conversation. The
+   **↻** button refreshes conversations and models; **+** starts a new
+   conversation. Only one menu can be open at a time.
    Enter sends; Shift+Enter adds a line; Escape closes the open menu or stops
    the current response.
 
@@ -111,6 +116,15 @@ above the conversation. Fill in the requested fields and choose **Submit
 answers** to continue, or **Cancel question** to dismiss it. Pending questions
 are restored when you reopen the conversation. Services without the OpenCode
 session form API continue to work without interactive forms.
+
+When OpenCode asks for permission, choose **Allow once**, **Always allow in this
+session**, **Always allow in this workspace**, or **Reject**. Session rules are
+saved on the conversation and workspace rules ask OpenCode to always allow the
+action. If the connected service lacks the required API, the action is refused
+with a localized message. A request or question waiting in a conversation that
+is not selected shows **Action required** in the history and, when notifications
+are enabled, can open that conversation from the notification without
+disrupting the active response.
 
 When OpenCode provides snapshots, a compact changed-files panel stays above the
 composer with the file count, total added and removed lines, and each file's
@@ -134,12 +148,31 @@ action, the extension checks the current content, including unsaved editor
 contents, and refuses if it no longer matches the expected state. Incomplete
 or non-text diffs remain listed but cannot be opened or undone. Save open
 files and back up your own changes before reviewing.
-The pending restore state is held in memory and does not survive an extension
-restart.
+The staged revert state and pending review restores are saved in VS Code's
+workspace state for the folder and restored when the extension restarts.
+Corrupt or obsolete entries are cleared with a localized message, and a restore
+that can no longer be applied safely is refused explicitly.
 
-The conversation review depends on OpenCode snapshots and complete text diffs.
-The existing **Changed files** view remains scoped to a single response; the
-conversation review aggregates changes across the conversation.
+For tracked files, the conversation review depends on OpenCode snapshots and complete
+text diffs. The existing **Changed files** view remains scoped to a single response;
+the conversation review aggregates changes across the conversation.
+
+The review also tracks files ignored by `.gitignore` in Git repositories, without
+relying on OpenCode snapshots. In a workspace inside a Git repository, the extension
+takes a bounded in-memory snapshot before each turn sent from the panel and compares
+it when the turn ends. Ignored files appear in the quick review, conversation review
+and per-response lists with an **Ignored by Git** badge. Text files can be opened in
+the diff view, reviewed and undone or restored like other changes when they were only
+modified by consecutive captured turns. Binary, non-UTF-8, oversized or discontinuous
+changes remain listed but cannot be undone safely. The snapshot is bounded (200 files,
+100 per directory, 4,000 visited entries, 512 KiB per file and 8 MiB of stored text)
+and skips `.git`, `.hg`, `.svn`, `node_modules` and symbolic links.
+
+This ignored-file history is kept in memory and is lost when the extension reloads.
+Only turns sent from the extension are captured, including queued or steered messages
+once delivered. OpenCode's **Undo last turn's changes** does not restore ignored files;
+use the review actions instead. Outside a Git repository or when Git is unavailable,
+ignored files are not tracked.
 
 The chat's title bar shows an update icon when the VS Code Marketplace or
 Open VSX offers a newer stable release. It opens the Extensions panel and
@@ -171,7 +204,10 @@ workspace files on its row without holding Shift. The chat opens with removable
 dragging files from the Explorer directly onto the chat on VS Code 1.140+
 (see Limitations).
 Each attachment appears as a removable chip before sending. The limit is
-eight items and 1 MB per dropped file.
+eight items and 1 MB per dropped file. Each conversation keeps its own draft
+and attachments, saved in workspace state, restored after closing or reopening
+the panel, and cleared after a successful send or when the conversation is
+deleted.
 
 To attach terminal output, choose **Attach terminal output**, then run a
 command in the active integrated terminal. This one-shot capture requires shell
@@ -189,7 +225,9 @@ Type in the **History** search field to find conversations by title. The
 - **Compact** asks OpenCode to summarize the conversation's context.
 - **Export as Markdown** opens the conversation in a new unsaved editor,
   without reasoning or tool output.
-- **Archive** removes it from the history. The notification offers **Undo**.
+- **Archive** removes it from recent history. The notification offers **Undo**,
+  and archived conversations remain available under **Show archived
+  conversations** where they can be opened or restored.
 
 **Edit** on one of your messages creates a fork that stops just before it. It
 then puts the message and its files back in the composer. The original
@@ -215,11 +253,15 @@ read previous commands.
 
 OpenCode may read and modify files or execute commands according to its
 configuration and granted permissions. Review each permission request before
-approving it.
+approving it. **Always allow in this session** only saves the rule on the
+selected conversation, while **Always allow in this workspace** replies with
+OpenCode's workspace-wide always-allow decision; choose the narrower scope when
+in doubt.
 
 ## Limitations
 
-- The 100 most recent root conversations for the folder are listed.
+- History loads up to 100 recent or archived root conversations per page and
+  offers **Load more conversations** when OpenCode reports another page.
 - Attachments are limited to eight items and 1 MB per dropped file.
 - Terminal capture requires shell integration and can only attach output from
   a command started after capture is requested.

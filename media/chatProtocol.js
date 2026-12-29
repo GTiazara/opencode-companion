@@ -32,9 +32,11 @@
   }))(value);
 
   const incoming = {
-    ready: { sessionID: optional(string) }, refresh: empty, new: empty,
+    ready: { sessionID: optional(string) }, refresh: empty, new: empty, loadMoreSessions: empty,
     select: session, delete: session, stop: session, rename: session,
-    archive: session, fork: session, compact: session, exportMarkdown: session,
+    archive: session, unarchive: session, fork: session, compact: session, exportMarkdown: session,
+    archivedSessions: { archived: optional(boolean) },
+    saveDraft: { ...text, sessionID: optional(string) },
     editMessage: { ...session, messageID: string }, searchSessions: { query: string },
     retry: { ...session, messageID: string }, model: { ...session, modelKey: string },
     agent: { ...session, agentName: string },
@@ -54,17 +56,21 @@
     attachDroppedFile: { ...session, name: string, mimeType: string, data: string },
     attachDroppedUris: { ...session, uris: array(string) },
     removeAttachment: { id: string }, terminalOutput: session,
-    permission: { requestID: string, decision: oneOf("once", "reject") },
+    permission: { requestID: string, decision: oneOf("once", "always", "reject"),
+      scope: optional(oneOf("session", "workspace")), sessionID: optional(string) },
     formReply: { ...session, formID: string, answer: formAnswer },
     formCancel: { ...session, formID: string }
   };
   const outgoing = {
     status: { message: string }, error: { message: string },
     settings: { reviewBehavior: oneOf("automatic", "on-demand") },
-    sessions: { sessions: array(shape({ id: string, title: string })), truncated: boolean, query: optional(string) },
+    sessions: { sessions: array(shape({ id: string, title: string, attention: optional(boolean) })), truncated: boolean,
+      query: optional(string), archived: optional(boolean) },
+    sessionAttention: { ...session, attention: boolean },
+    archivedChanged: { ...session, archived: boolean },
     usage: { ...session, tokens: count, cost: value => Number.isFinite(value) && value >= 0,
       context: optional(count), contextLimit: optional(count), compacting: boolean },
-    draft: { ...session, ...text },
+    draft: { ...session, ...text, attachments: optional(array(shape({ id: string, label: string }))) },
     agents: { agents: array(shape({ name: string, label: string, description: optional(string) })) },
     models: { models: array(shape({ id: string, key: string, providerID: string, name: string })) },
     modelSelection: { key: string, label: string },
@@ -78,19 +84,21 @@
     attachmentRemoved: { id: string },
     attachmentsCleared: empty, attachmentFailed: empty,
     terminalCaptureStarted: empty,
-    permissions: { permissions: array(shape({
+    permissions: { sessionID: optional(string), permissions: array(shape({
       id: string, action: string, resources: array(string), message: optional(value => value === null || string(value))
     })) },
     forms: { ...session, supported: boolean, forms: array(shape({ id: string, title: string, fields: array(formField) })) },
-    selected: { ...session, title: string, preserveAttachments: optional(boolean) }, deleted: session, renamed: { ...session, title: string },
+    selected: { ...session, title: string, preserveAttachments: optional(boolean), archived: optional(boolean) },
+    deleted: session, renamed: { ...session, title: string },
     messages: { ...session, messages: array(chatMessage), retryID: optional(string), changeIDs: optional(array(string)),
       turnChange: optional(shape({ messageID: string, action: oneOf("undo", "restore") })) },
     responseChanges: { ...session, messageID: string, files: array(shape({
-      path: string, additions: count, deletions: count, textDiff: boolean
+      path: string, additions: count, deletions: count, textDiff: boolean, ignored: optional(boolean)
     })) },
     conversationChanges: { ...session, files: array(shape({
       path: string, status: oneOf("added", "modified", "deleted"), additions: count, deletions: count,
-      textDiff: boolean, complete: boolean, reviewed: boolean, restoreAvailable: boolean, blocks: array(shape({
+      textDiff: boolean, complete: boolean, reviewed: boolean, restoreAvailable: boolean,
+      ignored: optional(boolean), undoable: optional(boolean), blocks: array(shape({
         id: string, line: value => count(value) && value > 0, additions: count, deletions: count, reviewed: boolean
       }))
     })) },

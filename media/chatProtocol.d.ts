@@ -11,12 +11,13 @@ export type Execution = {
 };
 type Session = { sessionID: string };
 export type Agent = { name: string; label: string; description?: string };
-export type ChangedFile = { path: string; additions: number; deletions: number; textDiff: boolean };
+export type ChangedFile = { path: string; additions: number; deletions: number; textDiff: boolean; ignored?: boolean };
 export type ReviewFile = ChangedFile & {
   status: "added" | "modified" | "deleted";
   complete: boolean;
   reviewed: boolean;
   restoreAvailable: boolean;
+  undoable?: boolean;
   blocks: { id: string; line: number; additions: number; deletions: number; reviewed: boolean }[];
 };
 export type FormField = {
@@ -32,8 +33,10 @@ export type FormAnswer = Record<string, string | number | boolean | string[]>;
 
 export type Incoming =
   | { type: "ready"; sessionID?: string }
-  | { type: "refresh" | "new" }
-  | ({ type: "select" | "delete" | "stop" | "rename" | "archive" | "fork" | "compact" | "exportMarkdown" } & Session)
+  | { type: "refresh" | "new" | "loadMoreSessions" }
+  | { type: "archivedSessions"; archived?: boolean }
+  | ({ type: "select" | "delete" | "stop" | "rename" | "archive" | "unarchive" | "fork" | "compact" | "exportMarkdown" } & Session)
+  | { type: "saveDraft"; text: string; sessionID?: string }
   | ({ type: "editMessage"; messageID: string } & Session)
   | { type: "searchSessions"; query: string }
   | ({ type: "retry"; messageID: string } & Session)
@@ -62,16 +65,20 @@ export type Incoming =
   | ({ type: "attachDroppedFile"; name: string; mimeType: string; data: string } & Session)
   | ({ type: "attachDroppedUris"; uris: string[] } & Session)
   | { type: "removeAttachment"; id: string }
-  | { type: "permission"; requestID: string; decision: "once" | "reject" }
+  | { type: "permission"; requestID: string; decision: "once" | "always" | "reject";
+      scope?: "session" | "workspace"; sessionID?: string }
   | ({ type: "formReply"; formID: string; answer: FormAnswer } & Session)
   | ({ type: "formCancel"; formID: string } & Session);
 
 export type Outgoing =
   | { type: "status" | "error"; message: string }
   | { type: "settings"; reviewBehavior: "automatic" | "on-demand" }
-  | { type: "sessions"; sessions: { id: string; title: string }[]; truncated: boolean; query?: string }
+  | { type: "sessions"; sessions: { id: string; title: string; attention?: boolean }[]; truncated: boolean;
+      query?: string; archived?: boolean }
+  | ({ type: "sessionAttention"; attention: boolean } & Session)
+  | ({ type: "archivedChanged"; archived: boolean } & Session)
   | ({ type: "usage"; tokens: number; cost: number; context?: number; contextLimit?: number; compacting: boolean } & Session)
-  | ({ type: "draft"; text: string } & Session)
+  | ({ type: "draft"; text: string; attachments?: { id: string; label: string }[] } & Session)
   | { type: "agents"; agents: Agent[] }
   | { type: "models"; models: { key: string; name: string; id: string; providerID: string }[] }
   | { type: "modelSelection"; key: string; label: string }
@@ -82,9 +89,9 @@ export type Outgoing =
   | { type: "attachmentAdded"; id: string; label: string; kind: "file" | "terminal"; source?: "explorer" }
   | { type: "attachmentRemoved"; id: string }
   | { type: "attachmentsCleared" | "attachmentFailed" | "terminalCaptureStarted" }
-  | { type: "permissions"; permissions: { id: string; action: string; resources: string[]; message?: string | null }[] }
+  | { type: "permissions"; sessionID?: string; permissions: { id: string; action: string; resources: string[]; message?: string | null }[] }
   | ({ type: "forms"; supported: boolean; forms: { id: string; title: string; fields: FormField[] }[] } & Session)
-  | ({ type: "selected"; title: string; preserveAttachments?: boolean } & Session)
+  | ({ type: "selected"; title: string; preserveAttachments?: boolean; archived?: boolean } & Session)
   | ({ type: "deleted" } & Session)
   | ({ type: "renamed"; title: string } & Session)
   | ({ type: "messages"; messages: ChatMessage[]; retryID?: string; changeIDs?: string[];

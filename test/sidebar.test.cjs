@@ -1,13 +1,14 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
+const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 const { mkdtemp, mkdir, readFile, writeFile, rm, symlink } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { OpenCodeGateway } = require("../dist/openCodeGateway.js");
 
-function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), initialSettings = {}) {
+function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), initialSettings = {}, workspaceStorageValues = new Map()) {
   let provider;
   let command;
   let disposeView;
@@ -67,6 +68,13 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
       else reviewStorageValues.set(key, value);
     }
   };
+  const workspaceState = {
+    get: (key, defaultValue) => workspaceStorageValues.has(key) ? workspaceStorageValues.get(key) : defaultValue,
+    update: async (key, value) => {
+      if (value === undefined) workspaceStorageValues.delete(key);
+      else workspaceStorageValues.set(key, value);
+    }
+  };
   const invoked = [];
   let choice;
   let inputValue = "Renamed conversation";
@@ -84,6 +92,10 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
     } },
     Uri: {
       joinPath: (...parts) => parts.join("/"),
+      from: ({ scheme, path: fsPath = "", authority, query, fragment }) => ({
+        scheme, fsPath, path: fsPath, authority, query, fragment,
+        toString: () => `${scheme}:/${String(fsPath).replace(/^\/+/, "")}`
+      }),
       file: fsPath => ({ scheme: "file", fsPath, toString: () => pathToFileURL(fsPath).toString() }),
       parse: value => {
         const parsed = new URL(value);
@@ -203,7 +215,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
     }
   };
   const load = Module._load;
-  for (const file of ["extension", "chatController", "chatWebview", "codeChanges", "explorerDropView", "workspaceContext", "terminalOutput", "serviceManager"]) {
+  for (const file of ["extension", "chatController", "chatWebview", "codeChanges", "ignoredChanges", "explorerDropView", "workspaceContext", "terminalOutput", "serviceManager"]) {
     delete require.cache[require.resolve(`../dist/${file}.js`)];
   }
   Module._load = function (id, ...args) {
@@ -213,7 +225,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
   try { extension = require("../dist/extension.js"); }
   finally { Module._load = load; }
 
-  const context = { extensionUri: "/extension", globalState, subscriptions: [] };
+  const context = { extensionUri: "/extension", globalState, workspaceState, subscriptions: [] };
   extension.activate(context);
   const view = {
     webview: {
@@ -235,6 +247,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
   provider.resolveWebviewView(view);
   return {
     provider, view, vscode, posted, command, commands, invoked, dialogs, translations, globalState, reviewStorageValues,
+    workspaceState, workspaceStorageValues,
     editorEdits, workspaceEdits, outputLogs, clipboard, openedUris,
     settings: { set: setSetting, fire: fireConfigurationChange },
     setChoice: value => { choice = value; },
@@ -580,6 +593,11 @@ test("a missing active-session endpoint does not prevent reading the conversatio
   assert.equal(posted.some(message => message.type === "error"), false);
 });
 
+function workspaceStorageKey(prefix, directory) {
+  const workspace = path.resolve(directory);
+  return `${prefix}:${encodeURIComponent(process.platform === "win32" ? workspace.toLowerCase() : workspace)}`;
+}
+
 function reviewMessages(files = ["src/app.ts"], sessionID = session.id) {
   return {
     data: [
@@ -730,6 +748,321 @@ test("review decisions persist across panel recreation and stay isolated by conv
   const updated = posted.findLast(message => message.type === "conversationChanges").files[0];
   assert.equal(updated.reviewed, false);
   assert.equal(updated.blocks[0].reviewed, false);
+});
+
+test("review restores persist in workspace state across panel recreation without touching global review storage", async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "opencode-review-persist-"));
+  await mkdir(path.join(directory, "src"), { recursive: true });
+  await writeFile(path.join(directory, "src", "added.ts"), "new file\n");
+  const { provider, view, posted, dispose, setChoice, workspaceStorageValues, reviewStorageValues } = setup(directory);
+  t.after(async () => { dispose(); await rm(directory, { recursive: true, force: true }); });
+  setChoice("Undo changes");
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  chat.client.sdk.session.get = async () => ({});
+  chat.client.sdk.message.list = async () => reviewMessages(["src/added.ts"]);
+  chat.client.sdk.session.diff = async () => [{
+    file: "src/added.ts", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+new file\n"
+  }];
+  await chat.select(session.id);
+  const restoreKey = workspaceStorageKey("review-restores", directory);
+  await chat.handle({ type: "undoReviewFile", sessionID: session.id, path: "src/added.ts" });
+  await assert.rejects(readFile(path.join(directory, "src", "added.ts"), "utf8"), { code: "ENOENT" });
+  assert.equal(reviewStorageValues.size, 0);
+  assert.ok(workspaceStorageValues.has(restoreKey));
+  const saved = workspaceStorageValues.get(restoreKey);
+  assert.deepEqual(Object.keys(saved), [session.id]);
+  const [fileID] = Object.keys(saved[session.id]);
+  assert.equal(saved[session.id][fileID], "new file\n");
+
+  await provider.render(view);
+  const reopened = provider.chat;
+  stubConnection(t, reopened, async () => ({ data: [session], cursor: {} }));
+  await reopened.handle({ type: "ready" });
+  reopened.client.sdk.session.get = async () => ({});
+  reopened.client.sdk.message.list = async () => reviewMessages(["src/added.ts"]);
+  reopened.client.sdk.session.diff = async () => [{
+    file: "src/added.ts", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+new file\n"
+  }];
+  await reopened.select(session.id);
+  posted.length = 0;
+  await reopened.handle({ type: "loadReview", sessionID: session.id });
+  const restored = posted.findLast(message => message.type === "conversationChanges").files
+    .find(file => file.path === "src/added.ts");
+  assert.equal(restored.restoreAvailable, true);
+  setChoice("Restore changes");
+  await reopened.handle({ type: "restoreReviewFile", sessionID: session.id, path: "src/added.ts" });
+  assert.equal(await readFile(path.join(directory, "src", "added.ts"), "utf8"), "new file\n");
+  assert.equal(workspaceStorageValues.has(restoreKey), false);
+  assert.equal(reviewStorageValues.size, 0);
+  await assert.rejects(reopened.handle({ type: "restoreReviewFile", sessionID: session.id, path: "src/added.ts" }),
+    /no review change to restore/);
+});
+
+test("review restores without a current file are cleared when loading the review", async t => {
+  const directory = "/workspace";
+  const restoreKey = workspaceStorageKey("review-restores", directory);
+  const workspaceStorageValues = new Map([[restoreKey, { [session.id]: { stale: "old content\n" } }]]);
+  const { provider, posted, dispose } = setup(directory, new Map(), {}, workspaceStorageValues);
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  chat.client.sdk.session.get = async () => ({});
+  chat.client.sdk.message.list = async () => reviewMessages(["src/app.ts"]);
+  chat.client.sdk.session.diff = async () => [{
+    file: "src/app.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new\n"
+  }];
+  await chat.select(session.id);
+  posted.length = 0;
+  await chat.handle({ type: "loadReview", sessionID: session.id });
+  const file = posted.findLast(message => message.type === "conversationChanges").files[0];
+  assert.equal(file.restoreAvailable, false);
+  assert.equal(workspaceStorageValues.has(restoreKey), false);
+});
+
+test("staged revert turns persist in workspace state and are forgotten when no longer recoverable", async t => {
+  const directory = "/workspace";
+  const stagedKey = workspaceStorageKey("staged-revert", directory);
+  const workspaceStorageValues = new Map([[stagedKey, { [session.id]: "u1" }]]);
+  const { provider, view, posted, dispose, setChoice, workspaceStorageValues: storage } =
+    setup(directory, new Map(), {}, workspaceStorageValues);
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  let revert = { messageID: "u1", snapshot: "snap" };
+  chat.client.sdk.session.get = async () => (revert ? { revert } : {});
+  chat.client.sdk.message.list = async () => reviewMessages(["src/app.ts"]);
+  chat.client.sdk.session.diff = async () => [];
+  const stages = [];
+  const clears = [];
+  chat.client.sdk.session.revert = {
+    stage: async input => { stages.push(input); revert = { messageID: input.messageID, snapshot: "snap" }; },
+    clear: async input => { clears.push(input); revert = undefined; }
+  };
+  await chat.select(session.id);
+  assert.equal(storage.get(stagedKey)[session.id], "u1");
+  assert.deepEqual(posted.findLast(message => message.type === "messages").turnChange,
+    { messageID: "u1", action: "restore" });
+
+  setChoice("Restore changes");
+  await chat.handle({ type: "changeTurn", sessionID: session.id, messageID: "u1", action: "restore" });
+  assert.deepEqual(clears, [{ sessionID: session.id }]);
+  assert.equal(storage.has(stagedKey), false);
+
+  setChoice("Undo changes");
+  await chat.handle({ type: "changeTurn", sessionID: session.id, messageID: "msg_session", action: "undo" });
+  assert.deepEqual(stages, [{ sessionID: session.id, messageID: "msg_session", files: true }]);
+  assert.equal(storage.get(stagedKey)[session.id], "msg_session");
+
+  await provider.render(view);
+  const reopened = provider.chat;
+  stubConnection(t, reopened, async () => ({ data: [session], cursor: {} }));
+  await reopened.handle({ type: "ready" });
+  assert.equal(storage.get(stagedKey)[session.id], "msg_session");
+  reopened.client.sdk.session.get = async () => ({});
+  reopened.client.sdk.message.list = async () => reviewMessages(["src/app.ts"]);
+  reopened.client.sdk.session.diff = async () => [];
+  await reopened.select(session.id);
+  assert.equal(storage.has(stagedKey), false);
+  assert.equal(posted.findLast(message => message.type === "messages" && message.sessionID === session.id).turnChange.action, "undo");
+});
+
+test("corrupted review workspace state is cleared with localized errors without blocking the chat", async t => {
+  const directory = "/workspace";
+  const stagedKey = workspaceStorageKey("staged-revert", directory);
+  const restoresKey = workspaceStorageKey("review-restores", directory);
+  const workspaceStorageValues = new Map([
+    [stagedKey, { [session.id]: 42 }],
+    [restoresKey, { [session.id]: { file: 7 } }]
+  ]);
+  const { provider, posted, translations, dispose } = setup(directory, new Map(), {}, workspaceStorageValues);
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  assert.equal(workspaceStorageValues.has(stagedKey), false);
+  assert.equal(workspaceStorageValues.has(restoresKey), false);
+  const errors = posted.filter(message => message.type === "error").map(message => message.message);
+  assert.ok(errors.includes("The saved staged revert state was invalid and has been cleared."));
+  assert.ok(errors.includes("The saved review restores were invalid and have been cleared."));
+  assert.equal(translations["The saved staged revert state was invalid and has been cleared."],
+    "L'état d'annulation enregistré était invalide et a été effacé.");
+  assert.equal(translations["The saved review restores were invalid and have been cleared."],
+    "Les restaurations de revue enregistrées étaient invalides et ont été effacées.");
+  chat.client.sdk.session.get = async () => ({});
+  await chat.select(session.id);
+  assert.equal(posted.some(message => message.type === "messages" && message.sessionID === session.id), true);
+});
+
+test("conversation drafts debounce, flush before switching, and persist per conversation in workspace state", async t => {
+  const directory = "/workspace";
+  const draftsKey = workspaceStorageKey("conversation-drafts", directory);
+  const { provider, view, posted, dispose, workspaceStorageValues, reviewStorageValues } = setup(directory);
+  t.after(dispose);
+  const chat = provider.chat;
+  const second = { ...session, id: "another-session", title: "Another" };
+  stubConnection(t, chat, async () => ({ data: [session, second], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  await chat.handle({ type: "select", sessionID: session.id });
+  await chat.handle({ type: "saveDraft", text: "First draft", sessionID: session.id });
+  assert.equal(workspaceStorageValues.has(draftsKey), false, "Drafts are persisted after the debounce.");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await settle();
+  assert.equal(workspaceStorageValues.get(draftsKey).drafts[session.id], "First draft");
+
+  chat.addAttachment({ label: "src/app.ts", kind: "file", mentionText: "@src/app.ts",
+    file: { uri: "file:///workspace/src/app.ts", source: { type: "uri", uri: "file:///workspace/src/app.ts" } } });
+  const attachmentID = posted.findLast(message => message.type === "attachmentAdded").id;
+  await settle();
+  const storedAttachments = workspaceStorageValues.get(draftsKey).attachments[session.id];
+  assert.deepEqual(storedAttachments.map(({ id, label }) => ({ id, label })),
+    [{ id: attachmentID, label: "src/app.ts" }]);
+
+  await chat.handle({ type: "saveDraft", text: "First draft edited", sessionID: session.id });
+  await chat.handle({ type: "select", sessionID: second.id });
+  assert.equal(workspaceStorageValues.get(draftsKey).drafts[session.id], "First draft edited",
+    "Switching conversations flushes the pending draft.");
+  assert.equal(posted.some(message => message.type === "draft" && message.sessionID === second.id), false);
+  assert.equal(chat.attachments.size, 0);
+
+  await chat.handle({ type: "saveDraft", text: "Second draft edited", sessionID: second.id });
+  await chat.handle({ type: "select", sessionID: session.id });
+  assert.deepEqual({ ...posted.findLast(message => message.type === "draft" && message.sessionID === session.id) },
+    { type: "draft", sessionID: session.id, text: "First draft edited",
+      attachments: [{ id: attachmentID, label: "src/app.ts" }] });
+  assert.deepEqual([...chat.attachments.values()].map(({ label }) => label), ["src/app.ts"]);
+  assert.equal(workspaceStorageValues.get(draftsKey).drafts[second.id], "Second draft edited");
+  assert.equal(workspaceStorageValues.get(draftsKey).attachments[second.id], undefined);
+  assert.equal(reviewStorageValues.size, 0);
+
+  posted.length = 0;
+  await provider.render(view);
+  const reopened = provider.chat;
+  stubConnection(t, reopened, async () => ({ data: [session, second], cursor: {} }));
+  await reopened.handle({ type: "ready", sessionID: session.id });
+  assert.deepEqual({ ...posted.findLast(message => message.type === "draft" && message.sessionID === session.id) },
+    { type: "draft", sessionID: session.id, text: "First draft edited",
+      attachments: [{ id: attachmentID, label: "src/app.ts" }] });
+  assert.deepEqual([...reopened.attachments.values()].map(({ label }) => label), ["src/app.ts"]);
+
+  posted.length = 0;
+  await reopened.handle({ type: "select", sessionID: second.id });
+  assert.deepEqual({ ...posted.findLast(message => message.type === "draft" && message.sessionID === second.id) },
+    { type: "draft", sessionID: second.id, text: "Second draft edited" });
+  assert.equal(reopened.attachments.size, 0);
+  assert.equal(reviewStorageValues.size, 0);
+});
+
+test("a new-conversation draft is restored on reopen, migrated to the created conversation, and cleared after sending", async t => {
+  const directory = "/workspace";
+  const draftsKey = workspaceStorageKey("conversation-drafts", directory);
+  const fixtureAttachment = {
+    id: "att-1", label: "src/app.ts", kind: "file", mentionText: "@src/app.ts",
+    file: { uri: "file:///workspace/src/app.ts", source: { type: "uri", uri: "file:///workspace/src/app.ts" } }
+  };
+  const workspaceStorageValues = new Map([[draftsKey, {
+    drafts: { "": "Hello @src/app.ts" }, attachments: { "": [fixtureAttachment] }
+  }]]);
+  const { provider, posted, dispose, workspaceStorageValues: storage, reviewStorageValues } =
+    setup(directory, new Map(), {}, workspaceStorageValues);
+  t.after(dispose);
+  const chat = provider.chat;
+  const created = { ...session, id: "created", title: "Created" };
+  const { createdSessions } = stubConnection(t, chat, async () => ({ data: [created], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  assert.deepEqual({ ...posted.findLast(message => message.type === "draft" && message.sessionID === "") },
+    { type: "draft", sessionID: "", text: "Hello @src/app.ts", attachments: [{ id: "att-1", label: "src/app.ts" }] });
+  assert.deepEqual([...chat.attachments.keys()], ["att-1"]);
+
+  const prompts = [];
+  chat.client.sdk.session.prompt = async input => { prompts.push(input); };
+  await chat.handle({ type: "send", text: "Hello @src/app.ts", attachmentIDs: ["att-1"], sessionID: "" });
+  assert.equal(createdSessions.length, 1);
+  assert.equal(chat.sessionID, "created");
+  assert.equal(prompts[0].sessionID, "created");
+  assert.equal(prompts[0].text, "Hello @src/app.ts");
+  assert.deepEqual(prompts[0].files, [{
+    uri: "file:///workspace/src/app.ts", source: { type: "uri", uri: "file:///workspace/src/app.ts" },
+    mention: { start: 6, end: 17, text: "@src/app.ts" }
+  }]);
+  assert.equal(chat.attachments.size, 0);
+  assert.equal(storage.has(draftsKey), false, "A successful send clears the draft and its attachments.");
+  assert.equal(reviewStorageValues.size, 0);
+});
+
+test("corrupted conversation drafts are cleared with a localized error without blocking the chat", async t => {
+  const directory = "/workspace";
+  const draftsKey = workspaceStorageKey("conversation-drafts", directory);
+  const workspaceStorageValues = new Map([[draftsKey, {
+    drafts: { [session.id]: 42 },
+    attachments: { [session.id]: [{ id: "", label: "src/app.ts" }] }
+  }]]);
+  const { provider, posted, translations, dispose, reviewStorageValues } =
+    setup(directory, new Map(), {}, workspaceStorageValues);
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  assert.equal(workspaceStorageValues.has(draftsKey), false);
+  const errors = posted.filter(message => message.type === "error").map(message => message.message);
+  assert.ok(errors.includes("The saved conversation drafts were invalid and have been cleared."));
+  assert.equal(translations["The saved conversation drafts were invalid and have been cleared."],
+    "Les brouillons de conversation enregistrés étaient invalides et ont été effacés.");
+  assert.equal(reviewStorageValues.size, 0);
+  chat.client.sdk.session.get = async () => ({});
+  await chat.handle({ type: "select", sessionID: session.id });
+  assert.equal(posted.some(message => message.type === "messages" && message.sessionID === session.id), true);
+});
+
+test("deleting a conversation clears its stored draft and attachments", async t => {
+  const directory = "/workspace";
+  const draftsKey = workspaceStorageKey("conversation-drafts", directory);
+  const { provider, posted, dispose, setChoice, workspaceStorageValues, reviewStorageValues } = setup(directory);
+  t.after(dispose);
+  const chat = provider.chat;
+  const other = { ...session, id: "another-session", title: "Another" };
+  let sessions = [session, other];
+  stubConnection(t, chat, async () => ({ data: sessions, cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  chat.addAttachment({ label: "src/app.ts", kind: "file", mentionText: "@src/app.ts",
+    file: { uri: "file:///workspace/src/app.ts", source: { type: "uri", uri: "file:///workspace/src/app.ts" } } });
+  await chat.handle({ type: "saveDraft", text: "Pending draft", sessionID: session.id });
+  await settle();
+  assert.equal(workspaceStorageValues.has(draftsKey), true);
+  chat.client.sdk.session.remove = async () => { sessions = [other]; };
+  setChoice("Delete");
+  await chat.handle({ type: "delete", sessionID: session.id });
+  assert.equal(workspaceStorageValues.has(draftsKey), false);
+  assert.equal(posted.some(message => message.type === "deleted" && message.sessionID === session.id), true);
+  assert.equal(reviewStorageValues.size, 0);
+});
+
+test("archiving a conversation keeps its stored draft and attachments for restoration", async t => {
+  const directory = "/workspace";
+  const draftsKey = workspaceStorageKey("conversation-drafts", directory);
+  const { provider, posted, dispose, workspaceStorageValues } = setup(directory);
+  t.after(dispose);
+  const chat = provider.chat;
+  stubConnection(t, chat, async input => ({ data: [input.archived ? { ...session, archived: true } : session], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  chat.addAttachment({ label: "src/app.ts", kind: "file", mentionText: "@src/app.ts",
+    file: { uri: "file:///workspace/src/app.ts", source: { type: "uri", uri: "file:///workspace/src/app.ts" } } });
+  const attachmentID = posted.findLast(message => message.type === "attachmentAdded").id;
+  await chat.handle({ type: "saveDraft", text: "Archived draft", sessionID: session.id });
+  await settle();
+  await chat.handle({ type: "archive", sessionID: session.id });
+  assert.equal(workspaceStorageValues.get(draftsKey).drafts[session.id], "Archived draft");
+  assert.deepEqual(workspaceStorageValues.get(draftsKey).attachments[session.id].map(({ id, label }) => ({ id, label })),
+    [{ id: attachmentID, label: "src/app.ts" }]);
+  await chat.handle({ type: "archivedSessions", archived: true });
+  await chat.handle({ type: "select", sessionID: session.id });
+  assert.deepEqual({ ...posted.findLast(message => message.type === "draft" && message.sessionID === session.id) },
+    { type: "draft", sessionID: session.id, text: "Archived draft",
+      attachments: [{ id: attachmentID, label: "src/app.ts" }] });
+  assert.deepEqual([...chat.attachments.values()].map(({ label }) => label), ["src/app.ts"]);
 });
 
 test("reviewAll keeps every file and block and background review failures stay quiet", async t => {
@@ -1144,6 +1477,290 @@ test("history search, archive with undo, and usage totals use the gateway", asyn
   assert.equal(updates.length, 2);
 });
 
+test("history paginates recent and archived conversations, preserves search mode, and unarchives", async t => {
+  const { provider, vscode, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const recent = { ...session, id: "recent", title: "Recent" };
+  const older = { ...session, id: "older", title: "Older" };
+  const archived = { ...session, id: "archived", title: "Archived one" };
+  const archivedOlder = { ...session, id: "archived-older", title: "Archived older" };
+  const list = t.mock.fn(async input => {
+    if (input.archived) {
+      if (input.search) return { data: [archived], cursor: {} };
+      if (input.cursor) return { data: [archivedOlder], cursor: {} };
+      return { data: [archived], cursor: { next: "archive-page" } };
+    }
+    if (input.search) return { data: [recent], cursor: {} };
+    if (input.cursor) return { data: [older, recent], cursor: {} };
+    return { data: [recent], cursor: { next: "recent-page" } };
+  });
+  const { renamedSessions: updates } = stubConnection(t, chat, list);
+  await chat.handle({ type: "ready" });
+  assert.deepEqual(list.mock.calls[0].arguments[0], {
+    directory: "/workspace", parentID: null, archived: false, limit: 100, order: "desc"
+  });
+  assert.deepEqual(posted.findLast(message => message.type === "sessions"),
+    { type: "sessions", sessions: [{ id: "recent", title: "Recent" }], truncated: true });
+
+  await chat.handle({ type: "loadMoreSessions" });
+  assert.deepEqual(list.mock.calls.at(-1).arguments[0], {
+    directory: "/workspace", parentID: null, archived: false, limit: 100, order: "desc", cursor: "recent-page"
+  });
+  assert.deepEqual(posted.findLast(message => message.type === "sessions"), {
+    type: "sessions", sessions: [{ id: "recent", title: "Recent" }, { id: "older", title: "Older" }], truncated: false
+  });
+  const calls = list.mock.callCount();
+  await chat.handle({ type: "loadMoreSessions" });
+  assert.equal(list.mock.callCount(), calls);
+
+  await chat.handle({ type: "archivedSessions", archived: true });
+  assert.equal(list.mock.calls.at(-1).arguments[0].archived, true);
+  assert.equal(list.mock.calls.at(-1).arguments[0].cursor, undefined);
+  assert.deepEqual(posted.findLast(message => message.type === "sessions"), {
+    type: "sessions", sessions: [{ id: "archived", title: "Archived one" }], truncated: true, archived: true
+  });
+  await chat.handle({ type: "loadMoreSessions" });
+  assert.equal(list.mock.calls.at(-1).arguments[0].cursor, "archive-page");
+  assert.equal(list.mock.calls.at(-1).arguments[0].archived, true);
+  assert.deepEqual(posted.findLast(message => message.type === "sessions").sessions,
+    [{ id: "archived", title: "Archived one" }, { id: "archived-older", title: "Archived older" }]);
+
+  await chat.handle({ type: "searchSessions", query: " Arch " });
+  assert.equal(list.mock.calls.at(-1).arguments[0].search, "Arch");
+  assert.equal(list.mock.calls.at(-1).arguments[0].archived, true);
+  assert.deepEqual(posted.findLast(message => message.type === "sessions"), {
+    type: "sessions", sessions: [{ id: "archived", title: "Archived one" }], truncated: false, query: "Arch", archived: true
+  });
+
+  await chat.handle({ type: "select", sessionID: archived.id });
+  assert.deepEqual(posted.findLast(message => message.type === "selected"),
+    { type: "selected", sessionID: archived.id, title: "Archived one", archived: true });
+
+  await chat.handle({ type: "unarchive", sessionID: archived.id });
+  assert.deepEqual(updates.at(-1), { sessionID: archived.id, archived: false });
+  assert.ok(posted.some(message => message.type === "archivedChanged" &&
+    message.sessionID === archived.id && message.archived === false));
+  assert.ok(posted.some(message => message.type === "sessionActionFinished"));
+  assert.equal(list.mock.calls.at(-1).arguments[0].search, "Arch");
+  assert.equal(list.mock.calls.at(-1).arguments[0].archived, true);
+
+  await chat.handle({ type: "archivedSessions", archived: false });
+  assert.equal(list.mock.calls.at(-1).arguments[0].archived, false);
+  assert.equal(list.mock.calls.at(-1).arguments[0].search, "Arch");
+  assert.equal(posted.findLast(message => message.type === "sessions").query, "Arch");
+  assert.equal(posted.findLast(message => message.type === "sessions").archived, undefined);
+
+  vscode.workspace.isTrusted = false;
+  await assert.rejects(chat.handle({ type: "unarchive", sessionID: recent.id }), /Trust this folder/);
+  vscode.workspace.isTrusted = true;
+  chat.changingSession = true;
+  await assert.rejects(chat.handle({ type: "unarchive", sessionID: recent.id }), /Another conversation action/);
+  chat.changingSession = false;
+  await assert.rejects(chat.handle({ type: "unarchive", sessionID: "missing" }), /Unknown conversation in this folder/);
+  assert.equal(updates.length, 1);
+});
+
+test("archive and session archive events refresh history and notify once per state change", async t => {
+  const { provider, posted, setChoice, dialogs, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const other = { ...session, id: "other", title: "Autre" };
+  let firstList = true;
+  const list = t.mock.fn(async () => {
+    if (firstList) {
+      firstList = false;
+      return { data: [session, other], cursor: {} };
+    }
+    return { data: [session], cursor: {} };
+  });
+  const { events, renamedSessions: updates } = stubConnection(t, chat, list);
+  await chat.handle({ type: "ready", sessionID: session.id });
+  assert.equal(list.mock.callCount(), 1);
+
+  events.mock.restore();
+  chat.client.sdk.event = { subscribe: async function* ({ signal }) {
+    yield { created: 1, type: "session.archived", data: { sessionID: other.id } };
+    yield { created: 2, type: "session.archived", data: { sessionID: other.id } };
+    yield { created: 3, type: "session.unarchived", data: { sessionID: other.id } };
+    yield { created: 4, type: "session.unarchived", data: { sessionID: other.id } };
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } };
+  void chat.events();
+  for (let i = 0; i < 12; i++) await settle();
+  assert.deepEqual(posted.filter(message => message.type === "archivedChanged"), [
+    { type: "archivedChanged", sessionID: other.id, archived: true },
+    { type: "archivedChanged", sessionID: other.id, archived: false }
+  ]);
+  assert.equal(list.mock.callCount(), 3);
+
+  setChoice("Undo");
+  await chat.handle({ type: "archive", sessionID: session.id });
+  assert.deepEqual(updates[0], { sessionID: session.id, archived: true });
+  assert.ok(posted.some(message => message.type === "archivedChanged" &&
+    message.sessionID === session.id && message.archived === true));
+  await settle();
+  await settle();
+  assert.deepEqual(updates[1], { sessionID: session.id, archived: false });
+  assert.equal(posted.filter(message => message.type === "archivedChanged" &&
+    message.sessionID === session.id && message.archived === false).length, 1);
+  assert.match(dialogs.at(-1)[0], /"Original" was archived/);
+  assert.equal(chat.sessionID, session.id);
+});
+
+test("permissions support explicit session and workspace scopes with localized fallbacks", async t => {
+  const { provider, vscode, posted, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const request = { id: "p1", sessionID: session.id, action: "shell", resources: ["echo hi"], save: ["echo hi", "echo bye"] };
+  const { listPermissions, renamedSessions } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  listPermissions.mock.mockImplementation(async () => [request]);
+  await chat.handle({ type: "ready", sessionID: session.id });
+  const replies = [];
+  const reads = [];
+  chat.client.sdk.permission.reply = async input => { replies.push(input); };
+  chat.client.sdk.session.get = async input => {
+    reads.push(input);
+    return { permissions: [
+      { action: "shell", resource: "echo hi", effect: "deny" },
+      { action: "read", resource: "src/app.ts", effect: "allow" }
+    ] };
+  };
+
+  await assert.rejects(chat.handle({ type: "permission", requestID: "p1", decision: "always", sessionID: session.id }),
+    /Choose a session or workspace scope/);
+  await assert.rejects(chat.handle({ type: "permission", requestID: "p1", decision: "once", scope: "session", sessionID: session.id }),
+    /only valid when always allowing/);
+  await assert.rejects(chat.handle({ type: "permission", requestID: "p1", decision: "once", sessionID: "another" }),
+    /conversation changed/);
+  assert.equal(replies.length, 0);
+
+  await chat.handle({ type: "permission", requestID: "p1", decision: "always", scope: "workspace", sessionID: session.id });
+  assert.deepEqual(replies[0], { sessionID: session.id, requestID: "p1", decision: "always" });
+  assert.equal(reads.length, 0);
+
+  await chat.handle({ type: "permission", requestID: "p1", decision: "always", scope: "session", sessionID: session.id });
+  assert.deepEqual(reads, [{ sessionID: session.id }]);
+  assert.deepEqual(renamedSessions, [{
+    sessionID: session.id,
+    permissions: [
+      { action: "read", resource: "src/app.ts", effect: "allow" },
+      { action: "shell", resource: "echo hi", effect: "allow" },
+      { action: "shell", resource: "echo bye", effect: "allow" }
+    ]
+  }]);
+  assert.deepEqual(replies[1], { sessionID: session.id, requestID: "p1", decision: "once" });
+
+  await chat.handle({ type: "permission", requestID: "p1", decision: "reject", sessionID: session.id });
+  assert.deepEqual(replies[2], { sessionID: session.id, requestID: "p1", decision: "reject" });
+
+  const savedReply = chat.client.sdk.permission.reply;
+  chat.client.sdk.permission.reply = undefined;
+  await assert.rejects(chat.handle({ type: "permission", requestID: "p1", decision: "once", sessionID: session.id }),
+    /Permission replies are not supported/);
+  await assert.rejects(chat.handle({ type: "permission", requestID: "p1", decision: "always", scope: "session", sessionID: session.id }),
+    /Saving session permissions is not supported/);
+  chat.client.sdk.permission.reply = savedReply;
+  const savedGet = chat.client.sdk.session.get;
+  chat.client.sdk.session.get = undefined;
+  await assert.rejects(chat.handle({ type: "permission", requestID: "p1", decision: "always", scope: "session", sessionID: session.id }),
+    /Saving session permissions is not supported/);
+  chat.client.sdk.session.get = savedGet;
+
+  listPermissions.mock.mockImplementation(async () => []);
+  await chat.refreshPermissions(session.id);
+  vscode.env.language = "fr";
+  await assert.rejects(chat.handle({ type: "permission", requestID: "p1", decision: "once", sessionID: session.id }),
+    /n'est plus disponible/);
+  assert.ok(posted.some(message => message.type === "permissions" && message.sessionID === session.id));
+});
+
+test("pending requests in other conversations set attention and notify without disrupting the active chat", async t => {
+  const { provider, posted, invoked, dialogs, setChoice, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const other = { ...session, id: "other", title: "Autre" };
+  const request = { id: "p-other", sessionID: other.id, action: "shell", resources: ["echo hi"] };
+  const { events, listPermissions } = stubConnection(t, chat, async () => ({ data: [session, other], cursor: {} }));
+  listPermissions.mock.mockImplementation(async input => input.sessionID === other.id ? [request] : []);
+  await chat.handle({ type: "ready", sessionID: session.id });
+  assert.equal(listPermissions.mock.callCount(), 1);
+  await chat.listSessions();
+  assert.equal(listPermissions.mock.callCount(), 1);
+  assert.equal(posted.some(message => message.type === "permissions" && message.sessionID === other.id), false);
+  assert.equal(posted.some(message => message.type === "sessionAttention"), false);
+
+  events.mock.restore();
+  chat.client.sdk.event = { subscribe: async function* ({ signal }) {
+    yield { created: 1, type: "permission.asked", data: { sessionID: other.id } };
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } };
+  setChoice("Open");
+  void chat.events();
+  for (let i = 0; i < 12; i++) await settle();
+  assert.equal(listPermissions.mock.callCount(), 3);
+  assert.deepEqual(listPermissions.mock.calls.map(call => call.arguments[0]),
+    [{ sessionID: session.id }, { sessionID: other.id }, { sessionID: other.id }]);
+  assert.deepEqual(posted.filter(message => message.type === "sessionAttention"), [
+    { type: "sessionAttention", sessionID: other.id, attention: true },
+    { type: "sessionAttention", sessionID: other.id, attention: false }
+  ]);
+  assert.deepEqual(dialogs, [['"Autre" is waiting for your permission.', "Open"]]);
+  assert.ok(invoked.includes("opencodeCompanion.chat.focus"));
+  assert.equal(chat.sessionID, other.id);
+  const shown = posted.filter(message => message.type === "permissions" && message.sessionID === other.id);
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].permissions[0].id, "p-other");
+
+  await chat.handle({ type: "select", sessionID: session.id });
+  await chat.refreshPermissions(other.id);
+  for (let i = 0; i < 4; i++) await settle();
+  assert.equal(dialogs.length, 1);
+  assert.deepEqual(posted.filter(message => message.type === "sessionAttention").at(-1),
+    { type: "sessionAttention", sessionID: other.id, attention: true });
+});
+
+test("pending forms notify in the editor language and disabled notifications stay silent", async t => {
+  const { provider, vscode, posted, dialogs, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const other = { ...session, id: "other", title: "Autre" };
+  const { events } = stubConnection(t, chat, async () => ({ data: [session, other], cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  events.mock.restore();
+  const form = { id: "f-other", title: "Question", fields: [{ key: "name", type: "string" }] };
+  const formCalls = [];
+  chat.client.sdk.session.form.list = async input => {
+    formCalls.push(input);
+    return input.sessionID === other.id ? [form] : [];
+  };
+  chat.client.sdk.event = { subscribe: async function* ({ signal }) {
+    yield { created: 1, type: "form.created", data: { form: { sessionID: other.id } } };
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } };
+  vscode.env.language = "fr";
+  void chat.events();
+  for (let i = 0; i < 12; i++) await settle();
+  assert.ok(formCalls.some(input => input.sessionID === other.id));
+  assert.deepEqual(posted.filter(message => message.type === "sessionAttention"),
+    [{ type: "sessionAttention", sessionID: other.id, attention: true }]);
+  assert.equal(posted.some(message => message.type === "forms" && message.sessionID === other.id), false);
+  assert.deepEqual(dialogs, [["« Autre » attend votre réponse.", "Ouvrir"]]);
+
+  const silent = setup("/workspace", new Map(), { "opencodeCompanion.notifications": false });
+  t.after(silent.dispose);
+  const silentChat = silent.provider.chat;
+  const { listPermissions } = stubConnection(t, silentChat, async () => ({ data: [session, other], cursor: {} }));
+  listPermissions.mock.mockImplementation(async input => input.sessionID === other.id
+    ? [{ id: "p-silent", sessionID: other.id, action: "shell", resources: ["echo hi"] }] : []);
+  await silentChat.handle({ type: "ready", sessionID: session.id });
+  await silentChat.refreshPermissions(other.id);
+  for (let i = 0; i < 4; i++) await settle();
+  assert.equal(silent.dialogs.length, 0);
+  assert.deepEqual(silent.posted.filter(message => message.type === "sessionAttention"),
+    [{ type: "sessionAttention", sessionID: other.id, attention: true }]);
+});
+
 test("fork and edit create a fork and restore the edited prompt with its files", async t => {
   const { provider, posted, dispose } = setup();
   t.after(dispose);
@@ -1553,4 +2170,224 @@ test("service start and stop commands handle failures, guidance, confirmation, a
   await commands.get("opencodeCompanion.stopService")();
   assert.equal(stopped, 1);
   assert.ok(dialogs.some(args => args[0] === "OpenCode service stopped."));
+});
+
+async function gitReviewWorkspace(t, ignoreLines = ["*.log", "*.bin"]) {
+  const dir = await mkdtemp(path.join(tmpdir(), "opencode-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  await writeFile(path.join(dir, ".gitignore"), `${ignoreLines.join("\n")}\n`);
+  return dir;
+}
+
+function assistantMessage(id, completed = 3) {
+  return { id, type: "assistant", content: [{ type: "text", text: "Done" }], time: { created: 1, completed } };
+}
+
+async function waitUntil(check, timeout = 3000) {
+  const deadline = Date.now() + timeout;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for an asynchronous update.");
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+test("review, per-response changes and undo include files ignored by Git", async t => {
+  const dir = await gitReviewWorkspace(t);
+  const { provider, posted, invoked, setChoice, dispose } = setup(dir);
+  t.after(dispose);
+  const chat = provider.chat;
+  let messages = [{ id: "u0", type: "user", text: "Start" }];
+  const { listMessages } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  listMessages.mock.mockImplementation(async () => ({ data: messages, cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  let nextID = 1;
+  chat.client.sdk.session.prompt = async input => {
+    const id = `u${nextID++}`;
+    messages = [...messages, { id, type: "user", text: input.text }];
+    return { id, sessionID: session.id, time: { created: 1 }, type: "user", payload: { text: input.text }, delivery: "queue" };
+  };
+  chat.client.sdk.session.diff = async () => {
+    throw new Error("OpenCode diff API must not be used for ignored-only turns");
+  };
+  posted.length = 0;
+  await chat.handle({ type: "send", text: "Change ignored files", attachmentIDs: [] });
+  await writeFile(path.join(dir, "debug.log"), "line one\n");
+  await writeFile(path.join(dir, "image.bin"), Buffer.from([0, 1, 2]));
+  messages = [...messages, assistantMessage("a1")];
+  await chat.endIgnoredTurn(session.id);
+  await chat.refreshMessages(session.id);
+  const messagesPost = posted.findLast(message => message.type === "messages");
+  assert.deepEqual(messagesPost.changeIDs, ["a1"]);
+  assert.equal(messagesPost.retryID, "u1");
+
+  posted.length = 0;
+  await chat.handle({ type: "loadReview", sessionID: session.id });
+  const review = posted.findLast(message => message.type === "conversationChanges");
+  assert.equal(review.files.length, 2);
+  const byPath = new Map(review.files.map(file => [file.path, file]));
+  const log = byPath.get("debug.log");
+  assert.equal(log.ignored, true);
+  assert.equal(log.status, "added");
+  assert.equal(log.additions, 1);
+  assert.equal(log.textDiff, true);
+  assert.equal(log.complete, true);
+  assert.equal(log.undoable, undefined);
+  assert.deepEqual(log.blocks.map(block => ({
+    line: block.line, additions: block.additions, deletions: block.deletions
+  })), [{ line: 1, additions: 1, deletions: 0 }]);
+  const image = byPath.get("image.bin");
+  assert.equal(image.ignored, true);
+  assert.equal(image.textDiff, false);
+  assert.equal(image.complete, false);
+  assert.equal(image.undoable, false);
+  assert.deepEqual(image.blocks, []);
+
+  posted.length = 0;
+  await chat.handle({ type: "responseChanges", sessionID: session.id, messageID: "a1" });
+  const response = posted.find(message => message.type === "responseChanges");
+  assert.deepEqual(response.files.map(file => ({
+    path: file.path, additions: file.additions, deletions: file.deletions,
+    textDiff: file.textDiff, ignored: file.ignored
+  })), [
+    { path: "debug.log", additions: 1, deletions: 0, textDiff: true, ignored: true },
+    { path: "image.bin", additions: 0, deletions: 0, textDiff: false, ignored: true }
+  ]);
+
+  invoked.length = 0;
+  await chat.handle({ type: "openChange", sessionID: session.id, messageID: "a1", path: "debug.log" });
+  assert.ok(invoked.includes("vscode.diff"));
+  await assert.rejects(chat.handle({ type: "openChange", sessionID: session.id, messageID: "a1", path: "image.bin" }),
+    /does not have a text diff/);
+  invoked.length = 0;
+  await chat.handle({ type: "openReviewFile", sessionID: session.id, path: "debug.log" });
+  assert.ok(invoked.includes("vscode.diff"));
+
+  setChoice("Undo changes");
+  await chat.handle({ type: "undoReviewFile", sessionID: session.id, path: "debug.log" });
+  await assert.rejects(readFile(path.join(dir, "debug.log")));
+  const afterUndo = posted.findLast(message => message.type === "conversationChanges").files
+    .find(file => file.path === "debug.log");
+  assert.equal(afterUndo.restoreAvailable, true);
+  assert.equal(afterUndo.ignored, true);
+
+  setChoice("Restore changes");
+  await chat.handle({ type: "restoreReviewFile", sessionID: session.id, path: "debug.log" });
+  assert.equal(await readFile(path.join(dir, "debug.log"), "utf8"), "line one\n");
+
+  await writeFile(path.join(dir, "debug.log"), "user edit\n");
+  setChoice("Undo changes");
+  await assert.rejects(chat.handle({ type: "undoReviewFile", sessionID: session.id, path: "debug.log" }),
+    /changed after the agent's response/);
+  assert.equal(await readFile(path.join(dir, "debug.log"), "utf8"), "user edit\n");
+});
+
+test("ignored changes edited between turns stay listed but cannot be undone", async t => {
+  const dir = await gitReviewWorkspace(t, ["*.log"]);
+  const { provider, posted, dispose } = setup(dir);
+  t.after(dispose);
+  const chat = provider.chat;
+  const { listMessages } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  let messages = [{ id: "u0", type: "user", text: "Start" }];
+  listMessages.mock.mockImplementation(async () => ({ data: messages, cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  await writeFile(path.join(dir, "notes.log"), "one\n");
+  let nextID = 0;
+  chat.client.sdk.session.prompt = async input => {
+    const id = `u${++nextID}`;
+    messages = [...messages, { id, type: "user", text: input.text }];
+    return { id, sessionID: session.id, time: { created: 1 }, type: "user", payload: { text: input.text }, delivery: "queue" };
+  };
+  const diff = t.mock.fn(async () => []);
+  chat.client.sdk.session.diff = diff;
+
+  await chat.handle({ type: "send", text: "First", attachmentIDs: [] });
+  await writeFile(path.join(dir, "notes.log"), "two\n");
+  messages = [...messages, assistantMessage("a1")];
+  await chat.endIgnoredTurn(session.id);
+  await chat.refreshMessages(session.id);
+  await writeFile(path.join(dir, "notes.log"), "external\n");
+  await chat.handle({ type: "send", text: "Second", attachmentIDs: [] });
+  await writeFile(path.join(dir, "notes.log"), "three\n");
+  messages = [...messages, assistantMessage("a2", 4)];
+  await chat.endIgnoredTurn(session.id);
+  await chat.refreshMessages(session.id);
+
+  posted.length = 0;
+  await chat.handle({ type: "loadReview", sessionID: session.id });
+  const review = posted.findLast(message => message.type === "conversationChanges");
+  const file = review.files.find(candidate => candidate.path === "notes.log");
+  assert.equal(file.ignored, true);
+  assert.equal(file.status, "modified");
+  assert.equal(file.complete, true);
+  assert.equal(file.undoable, false);
+  assert.equal(diff.mock.callCount(), 0, "Ignored-only reviews do not need the OpenCode diff API.");
+  await assert.rejects(chat.handle({ type: "undoReviewFile", sessionID: session.id, path: "notes.log" }),
+    /cannot be undone safely/);
+  assert.equal(await readFile(path.join(dir, "notes.log"), "utf8"), "three\n");
+});
+
+test("terminal events finalize ignored changes and delivered inbox prompts start a new baseline", async t => {
+  const dir = await gitReviewWorkspace(t, ["*.log"]);
+  const { provider, posted, dispose } = setup(dir);
+  t.after(dispose);
+  const chat = provider.chat;
+  const { events, listMessages } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  let messages = [{ id: "u0", type: "user", text: "Start" }];
+  listMessages.mock.mockImplementation(async () => ({ data: messages, cursor: {} }));
+  await chat.handle({ type: "ready", sessionID: session.id });
+  events.mock.restore();
+  const queue = [];
+  let notify;
+  chat.client.sdk.event = { subscribe: async function* ({ signal }) {
+    while (!signal.aborted) {
+      if (!queue.length) {
+        await new Promise(resolve => {
+          notify = resolve;
+          signal.addEventListener("abort", resolve, { once: true });
+        });
+      }
+      while (queue.length) yield { created: 1, ...queue.shift() };
+    }
+  } };
+  const emit = event => {
+    queue.push(event);
+    notify?.();
+    notify = undefined;
+  };
+  void chat.events();
+  await settle();
+  let nextID = 0;
+  chat.client.sdk.session.prompt = async input => {
+    const id = `u${++nextID}`;
+    messages = [...messages, { id, type: "user", text: input.text }];
+    return { id, sessionID: session.id, time: { created: 1 }, type: "user", payload: { text: input.text }, delivery: "queue" };
+  };
+  chat.client.sdk.session.diff = async () => [];
+
+  await chat.handle({ type: "send", text: "Direct", attachmentIDs: [] });
+  await writeFile(path.join(dir, "debug.log"), "direct\n");
+  messages = [...messages, assistantMessage("a1")];
+  emit({ type: "session.execution.started", data: { sessionID: session.id } });
+  emit({ type: "session.execution.succeeded", data: { sessionID: session.id } });
+  await waitUntil(() => posted.some(message => message.type === "messages" &&
+    message.sessionID === session.id && message.changeIDs?.includes("a1")));
+
+  emit({ type: "session.inbox.delivered", data: { sessionID: session.id, inboxID: "q1" } });
+  await waitUntil(() => chat.ignoredPending.has(session.id));
+  await writeFile(path.join(dir, "queued.log"), "queued\n");
+  messages = [...messages, { id: "q1", type: "user", text: "Queued" }, assistantMessage("a2", 5)];
+  emit({ type: "session.execution.started", data: { sessionID: session.id } });
+  emit({ type: "session.execution.succeeded", data: { sessionID: session.id } });
+  await waitUntil(() => posted.some(message => message.type === "messages" &&
+    message.sessionID === session.id && message.changeIDs?.includes("a2")));
+
+  posted.length = 0;
+  await chat.handle({ type: "responseChanges", sessionID: session.id, messageID: "a2" });
+  const response = posted.find(message => message.type === "responseChanges");
+  assert.deepEqual(response.files.map(file => file.path), ["queued.log"]);
+  assert.equal(response.files[0].ignored, true);
+  await chat.handle({ type: "loadReview", sessionID: session.id });
+  const review = posted.findLast(message => message.type === "conversationChanges");
+  assert.deepEqual(review.files.map(file => file.path), ["debug.log", "queued.log"]);
 });

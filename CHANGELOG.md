@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0
+
+- Review changes to files ignored by Git, with bounded in-memory snapshots, an **Ignored by Git** badge, diffs, and safe undo/restore.
+- Always allow permission requests for the current session or the workspace, or allow once or reject, with explicit scope and localized errors when the service lacks the required API.
+- Show a localized **Action required** badge in conversation history and notify when another conversation is waiting for permission or an answer, and open that conversation from the notification.
+- Persist staged turn reverts and pending review restores in workspace state across panel reopen or extension restart, validating and clearing corrupted state and refusing unrecoverable or conflicting restores.
+- Keep drafts and attachments per conversation in workspace state, restore them after switching conversations or reopening the panel, and clear them after a successful send or deletion.
+- Load history pages beyond the 100 most recent conversations, browse and paginate archived conversations, and restore an archived conversation from history or the conversation menu.
+
 ## 0.12.0
 
 - Start or check the local OpenCode service, inspect CLI and service versions and endpoints, and open guided installation and provider sign-in instructions.

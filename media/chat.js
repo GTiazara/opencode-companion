@@ -7,6 +7,9 @@
   const historyList = document.getElementById("history-list");
   const historyDeleteIcon = document.getElementById("history-delete-icon");
   const historyDeleteButtons = [];
+  const historyRestoreButtons = [];
+  const historyArchivedToggle = document.getElementById("history-archived-toggle");
+  const historyMore = document.getElementById("history-more");
   const agentMenu = document.getElementById("agent-menu");
   const agentPicker = document.getElementById("agent-picker");
   const agentName = document.getElementById("agent-name");
@@ -101,6 +104,8 @@
   let renaming = false;
   let sessionAction = false;
   let historyQuery = "";
+  let historyArchived = false;
+  let selectedArchived = false;
   let historyTimer;
   let compacting = false;
   const attachments = new Map();
@@ -200,6 +205,15 @@
     syncControls();
   }
 
+  function syncHistoryMode() {
+    historyArchivedToggle.textContent = historyArchived ? text.showRecent : text.showArchived;
+    historyArchivedToggle.setAttribute("aria-pressed", String(historyArchived));
+  }
+
+  function updateArchiveLabel() {
+    archiveButton.textContent = selectedArchived ? text.unarchive : text.archive;
+  }
+
   function syncControls() {
     const busy = isBusy();
     submit.hidden = false;
@@ -218,6 +232,9 @@
     refreshButton.disabled = busy;
     deleteButton.disabled = busy || !selected;
     for (const button of historyDeleteButtons) button.disabled = busy;
+    for (const button of historyRestoreButtons) button.disabled = busy;
+    historyArchivedToggle.disabled = busy;
+    historyMore.disabled = busy;
     renameButton.disabled = busy || !selected;
     const changeLocked = busy || !selected || running() || stopping || compacting;
     forkButton.disabled = changeLocked;
@@ -252,6 +269,7 @@
   function renderHistory() {
     historyList.replaceChildren();
     historyDeleteButtons.length = 0;
+    historyRestoreButtons.length = 0;
     if (!sessionList.length) {
       const empty = document.createElement("div");
       empty.className = "menu-empty";
@@ -284,7 +302,41 @@
         requestDeletion(session.id);
       });
       historyDeleteButtons.push(remove);
-      row.append(option, remove);
+      row.append(option);
+      if (historyArchived) {
+        const archivedBadge = document.createElement("span");
+        archivedBadge.className = "history-archived";
+        archivedBadge.textContent = text.archived;
+        archivedBadge.setAttribute("title", text.archived);
+        archivedBadge.setAttribute("aria-label", text.archived);
+        row.append(archivedBadge);
+      }
+      if (session.attention) {
+        const badge = document.createElement("span");
+        badge.className = "history-attention";
+        badge.textContent = text.attentionRequired;
+        badge.setAttribute("title", text.attentionRequired);
+        badge.setAttribute("aria-label", text.attentionRequired);
+        row.append(badge);
+      }
+      if (historyArchived) {
+        const restore = document.createElement("button");
+        restore.type = "button";
+        restore.className = "icon-button history-restore";
+        restore.textContent = "↺";
+        restore.disabled = isBusy();
+        restore.title = text.unarchiveFromHistory.replace("{0}", () => session.title);
+        restore.setAttribute("aria-label", restore.title);
+        restore.addEventListener("click", () => {
+          if (isBusy()) return;
+          sessionAction = true;
+          syncControls();
+          send({ type: "unarchive", sessionID: session.id });
+        });
+        historyRestoreButtons.push(restore);
+        row.append(restore);
+      }
+      row.append(remove);
       historyList.append(row);
     }
     historyList.append(historyNote);
@@ -308,6 +360,13 @@
     if (message.type === "reviewDecision") reviewButtons.add(button);
     else reviewEditButtons.add(button);
     return button;
+  }
+
+  function ignoredBadge() {
+    const badge = document.createElement("span");
+    badge.className = "ignored-badge";
+    badge.textContent = text.ignoredByGit;
+    return badge;
   }
 
   function renderReviewFiles(failure) {
@@ -359,6 +418,7 @@
         open.className = "menu-item";
         const name = file.path.split(/[\\/]/).at(-1) || file.path;
         open.textContent = `${name} (+${integers.format(file.additions)} / −${integers.format(file.deletions)})`;
+        if (file.ignored) open.append(ignoredBadge());
         open.title = file.path;
         open.setAttribute("aria-label", `${file.path}: ${text.openFileDiff}`);
         open.disabled = !file.textDiff || !file.complete;
@@ -377,7 +437,7 @@
         if (file.restoreAvailable) {
           row.append(reviewAction(text.restoreFileChanges, text.restoreFileChangesFor,
             { type: "restoreReviewFile", path: file.path }));
-        } else if (!open.disabled) {
+        } else if (!open.disabled && file.undoable !== false) {
           row.append(reviewAction(text.undoFileChanges, text.undoFileChangesFor,
             { type: "undoReviewFile", path: file.path }));
         }
@@ -390,7 +450,7 @@
           blockRow.append(blockSummary, reviewAction(block.reviewed ? text.reviewed : text.keep,
             (block.reviewed ? text.markBlockUnreviewed : text.markBlockReviewed).replace("{1}", blockSummary.textContent),
             { type: "reviewDecision", path: file.path, target: "block", id: block.id, reviewed: !block.reviewed }));
-          if (!file.restoreAvailable) {
+          if (!file.restoreAvailable && file.undoable !== false) {
             blockRow.append(reviewAction(text.undoBlockChanges, text.undoBlockChangesFor.replace("{1}", blockSummary.textContent),
               { type: "undoReviewBlock", path: file.path, blockID: block.id }));
           }
@@ -461,6 +521,7 @@
         name.className = "quick-review-name";
         name.textContent = segments.at(-1) || file.path;
         open.append(badge, name);
+        if (file.ignored) open.append(ignoredBadge());
         if (segments.length > 1) {
           const directory = document.createElement("span");
           directory.className = "quick-review-dir";
@@ -503,7 +564,7 @@
         });
         quickReviewButtons.add(reviewedButton);
         row.append(open);
-        if (file.restoreAvailable || canOpen) {
+        if (file.restoreAvailable || (canOpen && file.undoable !== false)) {
           const editMessage = file.restoreAvailable
             ? { type: "restoreReviewFile", path: file.path }
             : { type: "undoReviewFile", path: file.path };
@@ -1023,12 +1084,17 @@
     searchTimer = setTimeout(() => send({ type: "searchFiles", query: mention.query }), 160);
   }
 
+  function saveDraft() {
+    send({ type: "saveDraft", text: input.value, sessionID: selected });
+  }
+
   function chooseWorkspaceFile(path) {
     if (!fileMention) return;
     const { start, end } = fileMention;
     input.setRangeText(`@${path} `, start, end, "end");
     input.focus();
     dismissFileSuggestions();
+    saveDraft();
     requestAttachment({ type: "attachWorkspaceFile", sessionID: selected, path });
   }
 
@@ -1349,8 +1415,7 @@
     syncControls();
     send({ type: "rename", sessionID: selected });
   });
-  for (const [button, type] of [[forkButton, "fork"], [compactButton, "compact"], [exportButton, "exportMarkdown"],
-    [archiveButton, "archive"]]) {
+  for (const [button, type] of [[forkButton, "fork"], [compactButton, "compact"], [exportButton, "exportMarkdown"]]) {
     button.addEventListener("click", () => {
       if (!selected || button.disabled) return;
       sessionAction = true;
@@ -1359,6 +1424,26 @@
       send({ type, sessionID: selected });
     });
   }
+  archiveButton.addEventListener("click", () => {
+    if (!selected || archiveButton.disabled) return;
+    sessionAction = true;
+    moreMenu.open = false;
+    syncControls();
+    send({ type: selectedArchived ? "unarchive" : "archive", sessionID: selected });
+  });
+  historyArchivedToggle.addEventListener("click", () => {
+    if (historyArchivedToggle.disabled) return;
+    send({ type: "archivedSessions", archived: !historyArchived });
+    if (historyTimer !== undefined) {
+      clearTimeout(historyTimer);
+      historyTimer = undefined;
+      send({ type: "searchSessions", query: historyQuery });
+    }
+  });
+  historyMore.addEventListener("click", () => {
+    if (historyMore.disabled) return;
+    send({ type: "loadMoreSessions" });
+  });
   historySearch.addEventListener("input", () => {
     historyQuery = historySearch.value.trim().slice(0, 200);
     clearTimeout(historyTimer);
@@ -1388,7 +1473,10 @@
     for (const file of filePicker.files ?? []) encodeFile(file);
     filePicker.value = "";
   });
-  input.addEventListener("input", updateFileSuggestions);
+  input.addEventListener("input", () => {
+    saveDraft();
+    updateFileSuggestions();
+  });
   input.addEventListener("click", updateFileSuggestions);
   function clearFileDrag() {
     form.classList.remove("drop-target");
@@ -1563,9 +1651,33 @@
         if (message.query === undefined && historyTimer === undefined) searchHistory();
         return;
       }
+      historyArchived = message.archived === true;
+      syncHistoryMode();
       sessionList = message.sessions;
       renderHistory();
       historyNote.hidden = !message.truncated;
+      historyMore.hidden = !message.truncated;
+    } else if (message.type === "archivedChanged") {
+      if (message.sessionID === selected) {
+        selectedArchived = message.archived;
+        updateArchiveLabel();
+      }
+      if (message.archived !== historyArchived) {
+        sessionList = sessionList.filter(session => session.id !== message.sessionID);
+      }
+      renderHistory();
+      syncControls();
+    } else if (message.type === "sessionAttention") {
+      let changed = false;
+      sessionList = sessionList.map(session => {
+        if (session.id !== message.sessionID) return session;
+        if (Boolean(session.attention) === message.attention) return session;
+        changed = true;
+        if (message.attention) return { ...session, attention: true };
+        const { attention, ...rest } = session;
+        return rest;
+      });
+      if (changed) renderHistory();
     } else if (message.type === "usage") {
       if (message.sessionID !== selected) return;
       compacting = message.compacting;
@@ -1576,6 +1688,14 @@
       if (message.sessionID !== selected) return;
       input.value = message.text;
       input.selectionStart = input.selectionEnd = message.text.length;
+      if (message.attachments !== undefined) {
+        attachments.clear();
+        for (const attachment of message.attachments) attachments.set(attachment.id, attachment.label);
+        pendingAttachments = 0;
+        attachmentStatus.hidden = true;
+        renderAttachments();
+        syncControls();
+      }
       input.focus();
     } else if (message.type === "sessionActionFinished") {
       sessionAction = false;
@@ -1608,11 +1728,15 @@
       syncControls();
     } else if (message.type === "selected") {
       selected = message.sessionID;
+      selectedArchived = message.archived === true;
+      updateArchiveLabel();
       pendingFormIDs.clear();
       forms.replaceChildren();
       vscode.setState({ sessionID: selected });
       conversationTitle.textContent = message.title;
       if (!message.preserveAttachments) {
+        input.value = "";
+        input.selectionStart = input.selectionEnd = 0;
         attachments.clear();
         pendingAttachments = 0;
         attachmentStatus.hidden = true;
@@ -1624,8 +1748,16 @@
       sessionList = sessionList.filter(session => session.id !== message.sessionID);
       if (selected === message.sessionID) {
         selected = "";
+        selectedArchived = false;
+        updateArchiveLabel();
         vscode.setState({ sessionID: selected });
         conversationTitle.textContent = text.newConversation;
+        input.value = "";
+        input.selectionStart = input.selectionEnd = 0;
+        attachments.clear();
+        pendingAttachments = 0;
+        attachmentStatus.hidden = true;
+        renderAttachments();
         clearConversation();
       }
       renderHistory();
@@ -1683,6 +1815,7 @@
       for (const file of message.files) {
         const row = document.createElement(file.textDiff ? "button" : "div");
         row.textContent = `${file.path} (+${file.additions} / −${file.deletions})`;
+        if (file.ignored) row.append(ignoredBadge());
         row.className = "menu-item";
         if (file.textDiff) {
           row.type = "button";
@@ -1718,6 +1851,7 @@
       }
       syncControls();
     } else if (message.type === "permissions") {
+      if (message.sessionID !== undefined && message.sessionID !== selected) return;
       permissions.replaceChildren();
       for (const permission of message.permissions) {
         const section = document.createElement("section");
@@ -1726,10 +1860,17 @@
         const details = document.createElement("pre");
         details.textContent = [permission.message, ...permission.resources].filter(Boolean).join("\n");
         section.append(title, details);
-        for (const [decision, label] of [["once", text.allowOnce], ["reject", text.reject]]) {
+        for (const [decision, label, scope] of [
+          ["once", text.allowOnce],
+          ["always", text.alwaysAllowSession, "session"],
+          ["always", text.alwaysAllowWorkspace, "workspace"],
+          ["reject", text.reject]
+        ]) {
           const button = document.createElement("button");
           button.textContent = label;
-          button.addEventListener("click", () => send({ type: "permission", requestID: permission.id, decision }));
+          button.addEventListener("click", () => send({
+            type: "permission", requestID: permission.id, decision, ...(scope ? { scope } : {}), sessionID: selected
+          }));
           section.append(button);
         }
         permissions.append(section);
@@ -1789,6 +1930,7 @@
         option.addEventListener("click", () => {
           input.setRangeText(`/${command.name} `, 0, input.selectionStart, "end");
           dismissFileSuggestions();
+          saveDraft();
           input.focus();
         });
         fileSuggestions.append(option);
@@ -1836,6 +1978,10 @@
       error.textContent = message.message;
     }
   });
+  historyMore.textContent = text.loadMoreSessions;
+  historyMore.hidden = true;
+  syncHistoryMode();
+  updateArchiveLabel();
   updateEmptyState();
   syncControls();
   vscode.postMessage({ type: "ready", sessionID: vscode.getState()?.sessionID });

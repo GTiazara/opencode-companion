@@ -74,8 +74,9 @@ le partager.
 
 Dans les **Paramètres**, recherchez `opencodeCompanion` pour configurer le
 chemin du CLI, un point de terminaison HTTP(S) facultatif, le démarrage
-automatique, le modèle et l’agent par défaut, les notifications de fin, le
-chargement automatique ou à la demande des diffs et l’arrêt à la fermeture de
+automatique, le modèle et l’agent par défaut, les notifications de fin et de
+conversations en attente, le chargement automatique ou à la demande des diffs
+et l’arrêt à la fermeture de
 l’éditeur d’un service démarré par l’extension. Le démarrage et l’arrêt
 automatiques sont désactivés par défaut. L’extension se connecte directement à un point de
 terminaison personnalisé et ne peut pas démarrer ni arrêter son service. Le
@@ -93,13 +94,18 @@ corriger une erreur d’authentification fournisseur, exécutez
 3. Choisissez un agent depuis le bouton en haut du panneau. Les raccourcis
    **Build** et **Plan** du composeur modifient la même sélection quand ces
    modes sont disponibles. Choisissez aussi le modèle dans le composeur.
-4. Le bouton **Historique** ouvre la liste des conversations. La corbeille
-   de chaque ligne supprime cette conversation après confirmation, sans avoir
-   à l'ouvrir. Le menu **⋯** permet de renommer ou de supprimer la conversation
-   sélectionnée. Le bouton **↻** actualise les conversations et les modèles.
-   Le bouton **+** crée une conversation. Un seul menu peut être ouvert à
-   la fois. Entrée envoie le message ; Maj+Entrée ajoute une ligne ; Échap
-   ferme le menu ouvert ou arrête la réponse en cours.
+4. Le bouton **Historique** ouvre la liste des conversations. Les lignes dont
+   une autre conversation attend une autorisation ou une réponse affichent un
+   badge **Action requise**. **Afficher les conversations archivées** bascule
+   vers les archives et **Charger plus de conversations** charge la page
+   suivante lorsqu'OpenCode en signale une. La corbeille de chaque ligne
+   supprime cette conversation après confirmation, sans avoir à l'ouvrir ; les
+   lignes archivées proposent aussi un bouton de restauration. Le menu **⋯**
+   permet de renommer, d'archiver ou de désarchiver, ou de supprimer la
+   conversation sélectionnée. Le bouton **↻** actualise les conversations et
+   les modèles. Le bouton **+** crée une conversation. Un seul menu peut être
+   ouvert à la fois. Entrée envoie le message ; Maj+Entrée ajoute une ligne ;
+   Échap ferme le menu ouvert ou arrête la réponse en cours.
 
 Les instructions du projet et les skills sont chargées par OpenCode, pas par
 cette extension. Placez les consignes dans un `AGENTS.md` à la racine de
@@ -119,6 +125,16 @@ apparaît au-dessus de la conversation. Remplissez les champs puis cliquez sur
 l’ignorer. Les questions en attente réapparaissent à la réouverture de la
 conversation. Les services sans API de formulaires OpenCode restent utilisables,
 mais ne peuvent pas afficher ces questions interactives.
+
+Quand OpenCode demande une autorisation, choisissez **Autoriser une fois**,
+**Toujours autoriser dans cette session**, **Toujours autoriser dans cet espace
+de travail** ou **Refuser**. Les règles de session sont enregistrées sur la
+conversation et les règles d’espace de travail demandent à OpenCode d’autoriser
+toujours l’action. Si le service connecté ne propose pas l’API nécessaire,
+l’action est refusée avec un message localisé. Une demande ou une question en
+attente dans une conversation non sélectionnée affiche **Action requise** dans
+l’historique et, si les notifications sont activées, permet d’ouvrir cette
+conversation depuis la notification sans perturber la réponse active.
 
 Si OpenCode fournit des instantanés, un panneau compact des fichiers modifiés
 reste au-dessus du composeur avec le nombre de fichiers, le total des lignes
@@ -141,16 +157,40 @@ cette action. VS Code ne place pas les créations et suppressions de fichiers
 dans la même pile Ctrl+Z : après leur annulation, utilisez **Restaurer les
 changements du fichier** dans la revue pour rétablir l'état précédent. Cette
 action est temporaire et n'écrase pas un fichier apparu ou modifié entre-temps.
-Son état reste en mémoire et ne survit pas à un redémarrage de l'extension.
+L’état d’annulation stagé et les restaurations de revue en attente sont
+enregistrés dans l’état d’espace de travail de VS Code pour le dossier et
+restaurés au redémarrage de l’extension. Les entrées invalides ou obsolètes
+sont effacées avec un message localisé, et une restauration qui ne peut plus
+être appliquée de façon sûre est refusée explicitement.
 Avant chaque action, l'extension vérifie le contenu actuel, y compris les
 modifications non enregistrées ; elle refuse si le contenu ne correspond plus
 à l'état attendu. Les diffs incomplets ou non textuels restent listés, mais ne
 peuvent pas être ouverts ni annulés. Enregistrez vos fichiers et sauvegardez
 vos changements avant la revue.
 
-La revue de conversation dépend des instantanés OpenCode et de diffs texte
-complets. La vue **Fichiers modifiés** reste limitée à une réponse ; la revue
-de conversation regroupe les changements de toute la conversation.
+Pour les fichiers suivis, la revue de conversation dépend des instantanés OpenCode et
+de diffs texte complets. La vue **Fichiers modifiés** reste limitée à une réponse ; la
+revue de conversation regroupe les changements de toute la conversation.
+
+La revue suit aussi les fichiers ignorés par `.gitignore` dans les dépôts Git, sans
+dépendre des instantanés OpenCode. Dans un espace de travail situé dans un dépôt Git,
+l'extension prend un instantané borné en mémoire avant chaque tour envoyé depuis le
+panneau et le compare à la fin du tour. Les fichiers ignorés apparaissent dans
+l'aperçu rapide, la revue de conversation et les listes par réponse avec un badge
+**Ignoré par Git**. Les fichiers texte peuvent être ouverts dans le diff, relus et
+annulés ou restaurés comme les autres changements lorsqu'ils n'ont été modifiés que
+par des tours capturés consécutifs. Les changements binaires, non UTF-8, trop gros ou
+discontinus restent listés, mais ne peuvent pas être annulés de façon sûre.
+L'instantané est borné (200 fichiers, 100 par dossier, 4 000 entrées visitées,
+512 Kio par fichier et 8 Mio de texte) et ignore `.git`, `.hg`, `.svn`, `node_modules`
+et les liens symboliques.
+
+Cet historique des fichiers ignorés reste en mémoire et est perdu au rechargement de
+l'extension. Seuls les tours envoyés depuis l'extension sont capturés, y compris les
+messages mis en file ou réorientés une fois délivrés. **Annuler les changements du
+dernier tour** d'OpenCode ne restaure pas les fichiers ignorés ; utilisez les actions
+de la revue. Hors dépôt Git ou si Git est indisponible, les fichiers ignorés ne sont
+pas suivis.
 
 Une icône de mise à jour apparaît dans la barre de titre du chat si le
 Marketplace VS Code ou Open VSX propose une version stable plus récente.
@@ -187,6 +227,10 @@ modifier votre brouillon. Utilisez cette vue plutôt que de glisser les fichiers
 depuis l’Explorateur directement sur le chat avec VS Code 1.140+ (voir Limites).
 Chaque fichier joint apparaît sous forme de puce retirable avant l’envoi.
 La limite est de huit éléments, avec un maximum de 1 Mo par fichier déposé.
+Chaque conversation conserve son propre brouillon et ses pièces jointes,
+enregistrés dans l’état d’espace de travail, restaurés à la fermeture ou à la
+réouverture du panneau, et effacés après un envoi réussi ou la suppression de
+la conversation.
 
 Pour joindre une sortie de terminal, choisissez **Joindre la sortie du
 terminal**, puis exécutez une commande dans le terminal intégré actif. Cette
@@ -209,8 +253,10 @@ titre. Le menu **⋯** permet aussi d'agir sur la conversation sélectionnée :
 - **Compacter** demande à OpenCode de résumer son contexte.
 - **Exporter en Markdown** l'ouvre dans un éditeur non enregistré, sans le
   raisonnement ni les sorties d'outils.
-- **Archiver** la retire de l'historique ; la notification propose
-  **Annuler**.
+- **Archiver** la retire des conversations récentes ; la notification propose
+  **Annuler**, et les conversations archivées restent accessibles via
+  **Afficher les conversations archivées**, où elles peuvent être ouvertes ou
+  restaurées.
 
 **Modifier**, sur l'un de vos messages, crée une bifurcation qui s'arrête
 juste avant ce message. Le message et ses fichiers reviennent ensuite dans le
@@ -237,7 +283,11 @@ qu’après votre action et ne lit pas les commandes précédentes.
 
 OpenCode peut lire et modifier des fichiers ou exécuter des commandes selon sa
 configuration et les permissions accordées. Vérifiez chaque demande
-d'autorisation avant de l'accepter.
+d'autorisation avant de l'accepter. **Toujours autoriser dans cette session**
+n’enregistre la règle que sur la conversation sélectionnée, tandis que
+**Toujours autoriser dans cet espace de travail** répond avec la décision
+d’autorisation permanente d’OpenCode pour l’espace de travail ; choisissez la
+portée la plus étroite en cas de doute.
 
 Dans un espace de travail non approuvé, l'historique reste consultable, mais
 l'extension ne peut ni modifier une conversation ni répondre aux demandes
@@ -245,7 +295,9 @@ d'autorisation.
 
 ## Limites
 
-- Les 100 conversations racines les plus récentes du dossier sont proposées.
+- L’historique charge jusqu’à 100 conversations racines récentes ou archivées
+  par page et propose **Charger plus de conversations** lorsqu’OpenCode signale
+  une page suivante.
 - Les pièces jointes sont limitées à huit éléments et 1 Mo par fichier déposé.
 - La capture de terminal exige l’intégration du shell et ne peut joindre que la
   sortie d’une commande lancée après la demande de capture.
