@@ -1,5 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require("node:fs/promises");
 const { createServer } = require("node:http");
@@ -14,6 +15,10 @@ const sessionID = "ses_fixture";
 const sessionPath = `/api/session/${sessionID}`;
 const otherSessionID = "ses_history";
 const otherSessionPath = `/api/session/${otherSessionID}`;
+const extraSessionID = "ses_third";
+const archivedSessionID = "ses_archived";
+const archivedOlderSessionID = "ses_archived_older";
+const extraSessionIDs = new Set([extraSessionID, archivedSessionID, archivedOlderSessionID]);
 const permission = { id: "req_fixture", action: "read", resources: ["fixture.txt"] };
 const replyPath = `${sessionPath}/permission/${permission.id}/reply`;
 const partialAnswer = "Partial answer";
@@ -26,6 +31,11 @@ const formattedAnswer = [
   ...Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`)
 ].join("\n\n");
 const started = Date.now();
+const extraMessages = [
+  { type: "user", id: "msg_extra", text: "Extra conversation" },
+  { type: "assistant", id: "msg_extra_answer", time: { created: started, completed: started + 1 },
+    content: [{ type: "text", text: "Extra response" }] }
+];
 const tool = {
   type: "tool", id: "read_fixture", name: "read",
   state: { status: "completed", input: { file: "fixture.txt" }, content: [{ type: "text", text: "Fixture contents" }] }
@@ -93,6 +103,7 @@ const latestChanges = [
 
 function openCodeFixture() {
   const requests = [];
+  const queries = [];
   const streams = new Set();
   const sessions = [];
   const messages = [];
@@ -125,6 +136,12 @@ function openCodeFixture() {
       }
     }
     requests.push({ route, payload });
+    if (request.method === "GET") {
+      queries.push({
+        route, archived: url.searchParams.get("archived"), cursor: url.searchParams.get("cursor"),
+        search: url.searchParams.get("search"), order: url.searchParams.get("order"), limit: url.searchParams.get("limit")
+      });
+    }
     const json = body => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
     switch (route) {
       case "GET /api/info": return json(serviceInfo);
@@ -132,7 +149,16 @@ function openCodeFixture() {
       case "GET /api/model/default": return json({ data: model });
       case "GET /api/agent": return json({ data: agents });
       case "GET /api/command": return json({ data: [{ name: "review", description: "Review changes" }] });
-      case "GET /api/session": return json({ data: sessions, cursor: {} });
+      case "GET /api/session": {
+        const archived = url.searchParams.get("archived") === "true";
+        const search = (url.searchParams.get("search") ?? "").toLowerCase();
+        const matching = sessions.filter(session => Boolean(session.archived) === archived &&
+          (!search || (session.title ?? "").toLowerCase().includes(search)));
+        const offset = Number(url.searchParams.get("cursor") ?? 0);
+        const page = matching.slice(offset, offset + 2);
+        const next = offset + 2 < matching.length ? String(offset + 2) : undefined;
+        return json({ data: page, cursor: next ? { next } : {} });
+      }
       case "GET /api/session/active": return json({ data: running ? { [sessionID]: { type: "running" } } : {} });
       case `GET ${sessionPath}`: return json({ data: sessions[0] });
       case `GET ${sessionPath}/diff`: {
@@ -147,8 +173,9 @@ function openCodeFixture() {
         return response.writeHead(400).end("Expected inclusive user message IDs");
       }
       case `GET ${otherSessionPath}`: return json({ data: sessions.find(item => item.id === otherSessionID) });
-      case `GET ${otherSessionPath}/inbox`:
-      case `GET ${otherSessionPath}/permission`: return json({ data: [] });
+      case `GET ${otherSessionPath}/inbox`: return json({ data: [] });
+      case `GET ${otherSessionPath}/permission`:
+        return json({ data: permissions.filter(item => item.sessionID === otherSessionID) });
       case `GET ${otherSessionPath}/message`: return json({ data: [
         { type: "user", id: "msg_other", text: "Different conversation" },
         { type: "assistant", id: "msg_other_answer", time: { created: started, completed: started + 1 },
@@ -181,7 +208,9 @@ function openCodeFixture() {
         response.writeHead(204).end();
         return;
       case `PATCH ${sessionPath}`:
-        sessions[0].title = payload.title;
+        if ("title" in payload) sessions[0].title = payload.title;
+        if ("archived" in payload) sessions[0].archived = payload.archived;
+        if ("permissions" in payload) sessions[0].permissions = payload.permissions;
         response.writeHead(204).end();
         return;
       case `DELETE /api/session/${otherSessionID}`: {
@@ -235,7 +264,8 @@ function openCodeFixture() {
         return json({ interrupted: true });
       case `GET ${sessionPath}/message`:
         return json({ data: url.searchParams.get("order") === "desc" ? [...messages].reverse() : messages, cursor: {} });
-      case `GET ${sessionPath}/permission`: return json({ data: permissions });
+      case `GET ${sessionPath}/permission`:
+        return json({ data: permissions.filter(item => !item.sessionID || item.sessionID === sessionID) });
       case `GET ${sessionPath}/form`: return json({ data: forms });
       case `POST ${replyPath}`:
         permissions.length = 0;
@@ -257,13 +287,43 @@ function openCodeFixture() {
         response.once("close", () => streams.delete(response));
         writeEvent(response, "server.connected", {});
         return;
-      default:
+      default: {
+        const reply = /^\/api\/session\/([^/]+)\/permission\/([^/]+)\/reply$/.exec(url.pathname);
+        if (request.method === "POST" && reply) {
+          permissions.length = 0;
+          response.writeHead(204).end();
+          return;
+        }
+        const extra = /^\/api\/session\/([^/]+)(?:\/(.*))?$/.exec(url.pathname);
+        if (extra && extraSessionIDs.has(extra[1])) {
+          const target = sessions.find(item => item.id === extra[1]);
+          if (!target) return response.writeHead(404).end();
+          const sub = extra[2] ?? "";
+          if (request.method === "GET" && !sub) return json({ data: target });
+          if (request.method === "PATCH" && !sub) {
+            if ("title" in payload) target.title = payload.title;
+            if ("archived" in payload) target.archived = payload.archived;
+            if ("permissions" in payload) target.permissions = payload.permissions;
+            response.writeHead(204).end();
+            return;
+          }
+          if (request.method === "GET" && sub === "message") {
+            return json({ data: url.searchParams.get("order") === "desc" ? [...extraMessages].reverse() : extraMessages, cursor: {} });
+          }
+          if (request.method === "GET" && (sub === "inbox" || sub === "permission" || sub === "form")) {
+            return json({ data: [] });
+          }
+          if (request.method === "GET" && sub === "diff") return json({ data: [] });
+        }
         response.writeHead(404).end(`Unexpected request: ${route}`);
+      }
     }
   });
   return {
-    server, requests, sessions, models, messages, permissions, forms,
+    server, requests, queries, sessions, models, messages, permissions, forms,
     emit(type, data) {
+      if (type === "session.execution.succeeded" || type === "session.execution.interrupted" ||
+          type === "session.execution.failed") running = false;
       for (const stream of streams) writeEvent(stream, type, data);
     },
     disconnect() {
@@ -887,6 +947,185 @@ test("chat handles file drops, interruption, cumulative review across conversati
     t.diagnostic(`Rendered 1,000 transcript messages in ${renderTime.toFixed(2)} ms; refreshed in ${refreshTime.toFixed(2)} ms.`);
     assert.ok(await transcript.locator("article").count() >= benchmarkMessages.length);
     assert.equal(await alert.textContent(), "");
+
+    fixture.emit("session.execution.succeeded", { sessionID });
+    await chat.getByRole("button", { name: "Send", exact: true }).waitFor();
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    await writeFile(join(workspace, ".gitignore"), "ignored-review/\n");
+    const promptCount = fixture.requests.filter(({ route }) => route === `POST ${sessionPath}/prompt`).length;
+    await input.fill("Write ignored output");
+    await input.press("Enter");
+    for (let i = 0; i < 100 && fixture.requests.filter(({ route }) => route === `POST ${sessionPath}/prompt`).length <= promptCount; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await mkdir(join(workspace, "ignored-review"), { recursive: true });
+    await writeFile(join(workspace, "ignored-review", "debug.log"), "first line\n");
+    fixture.messages.push({
+      id: "msg_ignored_answer", type: "assistant", time: { created: started + 10, completed: started + 20 },
+      content: [{ type: "text", text: "Ignored output written" }]
+    });
+    fixture.emit("session.execution.succeeded", { sessionID });
+    await transcript.getByText("Ignored output written", { exact: true }).waitFor();
+    const ignoredQuick = quick.locator(".quick-review-file").filter({ hasText: "debug.log" });
+    await ignoredQuick.waitFor();
+    assert.equal(await ignoredQuick.locator(".ignored-badge").textContent(), "Ignored by Git");
+    assert.deepEqual(await ignoredQuick.locator(".quick-review-counts > span").allTextContents(), ["+1", "−0"]);
+    assert.equal(await quick.locator("#quick-review-summary").textContent(), "7 files changed");
+    assert.equal(await ignoredQuick.getByRole("button", { name: "Undo file changes: ignored-review/debug.log", exact: true }).count(), 1);
+    await reviewButton.click();
+    await chat.locator("#review-menu[open]").waitFor();
+    const ignoredFolder = review.locator(".review-folder").filter({ hasText: "ignored-review" });
+    if (!await ignoredFolder.locator(".review-children").isVisible()) await ignoredFolder.locator("summary").click();
+    const ignoredRow = ignoredFolder.locator(".review-file").filter({ hasText: "debug.log" });
+    await ignoredRow.waitFor();
+    assert.equal(await ignoredRow.locator(".ignored-badge").textContent(), "Ignored by Git");
+    await ignoredRow.getByText("Added · Open file diff", { exact: true }).waitFor();
+    assert.equal(await reviewAction("ignored-review/debug.log: Open file diff").locator(".ignored-badge").textContent(), "Ignored by Git");
+    const openDiffsBefore = await window.locator(".tab[aria-label*='OpenCode diff']").count();
+    await reviewAction("ignored-review/debug.log: Open file diff").click();
+    await window.locator(".tab[aria-label*='OpenCode diff']").nth(openDiffsBefore).waitFor();
+    await reviewButton.click();
+    await chat.locator("#review-menu[open]").waitFor();
+    await confirmReview("Undo file changes: ignored-review/debug.log");
+    await waitForFileAbsent(join(workspace, "ignored-review", "debug.log"));
+    await reviewAction("Restore file changes: ignored-review/debug.log").waitFor();
+    await reviewButton.click();
+    await quick.getByRole("button", { name: "Restore file changes: ignored-review/debug.log", exact: true }).waitFor();
+    await reviewButton.click();
+    await chat.locator("#review-menu[open]").waitFor();
+    await confirmReview("Restore file changes: ignored-review/debug.log", "Restore changes");
+    await waitForFileContent(join(workspace, "ignored-review", "debug.log"), "first line\n");
+    await reviewAction("Undo file changes: ignored-review/debug.log").waitFor();
+
+    const openHistory = async () => {
+      if (!await chat.locator("#history-menu").evaluate(element => element.open)) await historyButton.click();
+      await chat.locator("#history-menu[open]").waitFor();
+    };
+    if (await chat.locator("#history-menu").evaluate(element => element.open)) await historyButton.click();
+    await input.fill("Draft for fixture @src/fixtur");
+    const draftSuggestion = chat.getByRole("button", { name: "src/fixture.ts", exact: true });
+    await draftSuggestion.waitFor();
+    await draftSuggestion.click();
+    await chat.locator(".attachment-chip").getByText("src/fixture.ts", { exact: true }).waitFor();
+    const fixtureDraft = await input.inputValue();
+    assert.equal(fixtureDraft, "Draft for fixture @src/fixture.ts ");
+    await new Promise(resolve => setTimeout(resolve, 400));
+
+    fixture.sessions.push(
+      { id: otherSessionID, title: "Second recent", model },
+      { id: extraSessionID, title: "Third recent", model },
+      { id: archivedSessionID, title: "Archived conversation", model, archived: true },
+      { id: archivedOlderSessionID, title: "Older archived", model, archived: true }
+    );
+    await chat.locator("header").getByRole("button", { name: "Refresh", exact: true }).click();
+    await openHistory();
+    await history.getByRole("button", { name: "Second recent", exact: true }).waitFor();
+    assert.equal(await history.getByRole("button", { name: "Third recent", exact: true }).count(), 0);
+    const loadMore = chat.getByRole("button", { name: "Load more conversations", exact: true });
+    await loadMore.waitFor();
+    assert.equal(await chat.locator("#history-note").isVisible(), true);
+    await loadMore.click();
+    await history.getByRole("button", { name: "Third recent", exact: true }).waitFor();
+    await loadMore.waitFor({ state: "hidden" });
+    assert.equal(await history.getByRole("button", { name: "Renamed outside VS Code", exact: true }).count(), 1);
+    assert.equal(await history.getByRole("button", { name: "Second recent", exact: true }).count(), 1);
+    const sessionQueries = fixture.queries.filter(query => query.route === "GET /api/session");
+    assert.ok(sessionQueries.some(query => query.archived === "false" && query.cursor === null &&
+      query.order === "desc" && query.limit === "100"));
+    assert.ok(sessionQueries.some(query => query.archived === "false" && query.cursor === "2"));
+
+    await history.getByRole("button", { name: "Second recent", exact: true }).click();
+    await transcript.getByText("Other response", { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await chat.locator(".attachment-chip").count(), 0);
+    await input.fill("Second draft");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await openHistory();
+    await history.getByRole("button", { name: "Renamed outside VS Code", exact: true }).click();
+    await transcript.getByText("Earlier answer", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await input.inputValue(), fixtureDraft);
+    await chat.locator(".attachment-chip").getByText("src/fixture.ts", { exact: true }).waitFor();
+    assert.equal(await chat.locator(".attachment-chip").count(), 1);
+    await input.fill("");
+    await chat.getByRole("button", { name: "Remove attachment: src/fixture.ts", exact: true }).click();
+    await chat.locator(".attachment-chip").waitFor({ state: "detached" });
+
+    fixture.permissions.push({ id: "req_session", sessionID, action: "edit",
+      resources: ["src/always.ts"], save: ["src/always.ts"] });
+    fixture.emit("permission.asked", { sessionID });
+    const sessionPermission = chat.locator("#permissions section").filter({ hasText: "src/always.ts" });
+    await sessionPermission.waitFor();
+    await sessionPermission.getByRole("button", { name: "Always allow in this session", exact: true }).click();
+    await sessionPermission.waitFor({ state: "detached" });
+    const sessionReplyRoute = `POST ${sessionPath}/permission/req_session/reply`;
+    assert.deepEqual(fixture.requests.find(request => request.route === sessionReplyRoute).payload,
+      { decision: "once" });
+    const permissionPatch = fixture.requests.filter(request =>
+      request.route === `PATCH ${sessionPath}` && request.payload?.permissions).at(-1);
+    assert.deepEqual(permissionPatch.payload.permissions,
+      [{ action: "edit", resource: "src/always.ts", effect: "allow" }]);
+    fixture.permissions.push({ id: "req_workspace", sessionID, action: "bash",
+      resources: ["echo ok"], save: ["echo ok"] });
+    fixture.emit("permission.asked", { sessionID });
+    const workspacePermission = chat.locator("#permissions section").filter({ hasText: "echo ok" });
+    await workspacePermission.waitFor();
+    await workspacePermission.getByRole("button", { name: "Always allow in this workspace", exact: true }).click();
+    await workspacePermission.waitFor({ state: "detached" });
+    const workspaceReplyRoute = `POST ${sessionPath}/permission/req_workspace/reply`;
+    assert.deepEqual(fixture.requests.find(request => request.route === workspaceReplyRoute).payload,
+      { decision: "always" });
+
+    fixture.permissions.push({ id: "req_other", sessionID: otherSessionID, action: "read",
+      resources: ["other.txt"] });
+    fixture.emit("permission.asked", { sessionID: otherSessionID });
+    await openHistory();
+    const otherRow = history.locator(".history-row").filter({ hasText: "Second recent" });
+    await otherRow.locator(".history-attention").waitFor();
+    assert.equal(await otherRow.locator(".history-attention").textContent(), "Action required");
+    fixture.permissions.length = 0;
+    fixture.emit("permission.replied", { sessionID: otherSessionID, requestID: "req_other" });
+    await otherRow.locator(".history-attention").waitFor({ state: "detached" });
+
+    await chat.locator("#more-button").click();
+    await chat.locator("#more-menu[open]").waitFor();
+    await chat.getByRole("button", { name: "Archive conversation", exact: true }).click();
+    await conversationTitle.getByText("New conversation", { exact: true }).waitFor();
+    const archiveRequest = fixture.requests.filter(request =>
+      request.route === `PATCH ${sessionPath}` && request.payload?.archived === true).at(-1);
+    assert.ok(archiveRequest);
+    await openHistory();
+    const archivedToggle = chat.locator("#history-archived-toggle");
+    await archivedToggle.click();
+    const archivedRow = history.locator(".history-row").filter({ hasText: "Renamed outside VS Code" });
+    await archivedRow.waitFor();
+    assert.equal(await archivedToggle.getAttribute("aria-pressed"), "true");
+    assert.equal(await archivedToggle.textContent(), "Show recent conversations");
+    assert.equal(await archivedRow.locator(".history-archived").textContent(), "Archived");
+    assert.equal(await archivedRow.locator(".history-restore").getAttribute("aria-label"),
+      "Unarchive conversation: Renamed outside VS Code");
+    await history.getByRole("button", { name: "Archived conversation", exact: true }).waitFor();
+    await loadMore.click();
+    await history.getByRole("button", { name: "Older archived", exact: true }).waitFor();
+    await archivedRow.getByRole("button", { name: "Renamed outside VS Code", exact: true }).click();
+    await conversationTitle.getByText("Renamed outside VS Code", { exact: true }).waitFor();
+    await chat.locator("#more-button").click();
+    await chat.getByRole("button", { name: "Unarchive conversation", exact: true }).waitFor();
+    await openHistory();
+    await archivedRow.getByRole("button", { name: "Unarchive conversation: Renamed outside VS Code", exact: true }).click();
+    await archivedRow.waitFor({ state: "detached" });
+    const unarchiveRequest = fixture.requests.filter(request =>
+      request.route === `PATCH ${sessionPath}` && request.payload?.archived === false).at(-1);
+    assert.ok(unarchiveRequest);
+    await history.getByRole("button", { name: "Archived conversation", exact: true }).waitFor();
+    await history.getByRole("button", { name: "Older archived", exact: true }).waitFor();
+    await archivedToggle.click();
+    await history.getByRole("button", { name: "Renamed outside VS Code", exact: true }).waitFor();
+    assert.equal(await archivedToggle.getAttribute("aria-pressed"), "false");
+    assert.equal(await archivedToggle.textContent(), "Show archived conversations");
+    const recentRow = history.locator(".history-row").filter({ hasText: "Renamed outside VS Code" });
+    assert.equal(await recentRow.locator(".history-archived").count(), 0);
+    assert.equal(await recentRow.locator(".history-restore").count(), 0);
+    assert.equal(await chat.locator("#archive").textContent(), "Archive conversation");
   } catch (error) {
     t.diagnostic(`Last fixture requests: ${fixture.requests.slice(-12).map(item => item.route).join(", ")}`);
     throw error;

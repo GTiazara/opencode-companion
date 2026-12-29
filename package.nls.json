@@ -17,7 +17,7 @@
   "configuration.stopOnDeactivate": "Stop the service on editor shutdown only when this extension started it; this can interrupt other clients using the service.",
   "configuration.defaultModel": "Default model for new conversations, as providerID/modelID. Leave empty to use OpenCode's default.",
   "configuration.defaultAgent": "Default agent for new conversations. Leave empty to use Build when available.",
-  "configuration.notifications": "Show a notification when a response finishes while the chat is hidden.",
+  "configuration.notifications": "Show a notification when a response finishes while the chat is hidden or when another conversation is waiting for permission or an answer.",
   "configuration.diffBehavior": "Choose when the conversation review loads its diffs.",
   "configuration.diffBehavior.automatic": "Load changed-file review automatically after a response.",
   "configuration.diffBehavior.onDemand": "Load changed-file review only when you open the review menu."

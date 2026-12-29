@@ -31,6 +31,32 @@ export function responseSnapshots(messages: SessionMessageInfo[]) {
   return snapshots;
 }
 
+// Maps each completed user prompt to its last completed assistant response.
+export function responseIDsByPrompt(messages: SessionMessageInfo[]) {
+  const responses = new Map<string, string>();
+  let promptID: string | undefined;
+  let responseID: string | undefined;
+  for (const message of messages) {
+    if (message.type === "user" || message.type === "idle") {
+      if (promptID && responseID) responses.set(promptID, responseID);
+      promptID = message.type === "user" ? message.id : undefined;
+      responseID = undefined;
+    }
+    if (!promptID || message.type !== "assistant") continue;
+    if (message.time.completed != null) responseID = message.id;
+  }
+  if (promptID && responseID) responses.set(promptID, responseID);
+  return responses;
+}
+
+// Finds the next user prompt after an earlier one, or the only user prompt of a new conversation.
+export function nextPromptID(messages: SessionMessageInfo[], after: string | undefined): string | undefined {
+  const users = messages.filter(message => message.type === "user");
+  if (after === undefined) return users.length === 1 ? users[0]!.id : undefined;
+  const index = users.findIndex(message => message.id === after);
+  return index >= 0 ? users[index + 1]?.id : undefined;
+}
+
 export async function conversationChanges(
   snapshots: Iterable<ResponseSnapshot>, load: (from: string, to: string) => Promise<FileDiffInfo[]>
 ): Promise<Map<string, FileChange>> {
@@ -70,7 +96,151 @@ type TextDiff = { before: string[]; after: string[]; blocks: DiffBlock[] };
 export type FileChange = Pick<FileDiffInfo, "file" | "status" | "additions" | "deletions"> & {
   id: string;
   diff: TextDiff | "truncated" | "non-text";
+  ignored?: boolean;
+  revertable?: boolean;
 };
+
+const maxDiffEdits = 500;
+
+function blockID(file: string, block: Omit<DiffBlock, "id">, before: string[], after: string[]): string {
+  return createHash("sha256").update(JSON.stringify([
+    file, block.oldIndex, block.newIndex, before.slice(block.oldIndex, block.oldIndex + block.deletions),
+    after.slice(block.newIndex, block.newIndex + block.additions)
+  ])).digest("hex").slice(0, 24);
+}
+
+function contentID(file: string, status: string, before: string | undefined, after: string | undefined): string {
+  return createHash("sha256").update(JSON.stringify(["contents", file, status, before ?? null, after ?? null]))
+    .digest("hex").slice(0, 24);
+}
+
+export function splitContentLines(text: string): string[] {
+  return text ? text.match(/[^\n]*\n|[^\n]+$/g) ?? [] : [];
+}
+
+type DiffOperation = { type: "equal" | "delete" | "insert" };
+
+// Myers diff bounded by edit count; very large rewrites fall back to one block over the changed middle.
+function diffOperations(before: string[], after: string[]): DiffOperation[] | undefined {
+  const n = before.length;
+  const m = after.length;
+  const limit = Math.min(n + m, maxDiffEdits);
+  const v = new Map<number, number>([[1, 0]]);
+  const trace: Map<number, number>[] = [];
+  for (let d = 0; d <= limit; d++) {
+    trace.push(new Map(v));
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (k === -d || (k !== d && (v.get(k - 1) ?? -1) < (v.get(k + 1) ?? -1))) {
+        x = v.get(k + 1) ?? 0;
+      } else {
+        x = (v.get(k - 1) ?? -1) + 1;
+      }
+      let y = x - k;
+      while (x < n && y < m && before[x] === after[y]) {
+        x++;
+        y++;
+      }
+      v.set(k, x);
+      if (x >= n && y >= m) {
+        const operations: DiffOperation[] = [];
+        let cx = n;
+        let cy = m;
+        for (let step = d; step >= 0; step--) {
+          const previous = trace[step]!;
+          const diagonal = cx - cy;
+          let previousDiagonal: number;
+          if (diagonal === -step || (diagonal !== step &&
+              (previous.get(diagonal - 1) ?? -1) < (previous.get(diagonal + 1) ?? -1))) {
+            previousDiagonal = diagonal + 1;
+          } else {
+            previousDiagonal = diagonal - 1;
+          }
+          const previousX = previous.get(previousDiagonal) ?? 0;
+          const previousY = previousX - previousDiagonal;
+          while (cx > previousX && cy > previousY) {
+            operations.push({ type: "equal" });
+            cx--;
+            cy--;
+          }
+          if (step > 0) {
+            if (cx === previousX) {
+              operations.push({ type: "insert" });
+              cy--;
+            } else {
+              operations.push({ type: "delete" });
+              cx--;
+            }
+          }
+        }
+        operations.reverse();
+        return operations;
+      }
+    }
+  }
+  return undefined;
+}
+
+function diffLines(file: string, before: string[], after: string[]): { blocks: DiffBlock[]; additions: number; deletions: number } {
+  let prefix = 0;
+  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < before.length - prefix && suffix < after.length - prefix &&
+         before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
+  const beforeMiddle = before.slice(prefix, before.length - suffix);
+  const afterMiddle = after.slice(prefix, after.length - suffix);
+  const blocks: Omit<DiffBlock, "id">[] = [];
+  if (beforeMiddle.length || afterMiddle.length) {
+    const operations = diffOperations(beforeMiddle, afterMiddle);
+    if (!operations) {
+      blocks.push({ oldIndex: prefix, newIndex: prefix, additions: afterMiddle.length, deletions: beforeMiddle.length });
+    } else {
+      let oldIndex = prefix;
+      let newIndex = prefix;
+      let block: Omit<DiffBlock, "id"> | undefined;
+      for (const operation of operations) {
+        if (operation.type === "equal") {
+          block = undefined;
+          oldIndex++;
+          newIndex++;
+          continue;
+        }
+        if (!block) {
+          block = { oldIndex, newIndex, additions: 0, deletions: 0 };
+          blocks.push(block);
+        }
+        if (operation.type === "delete") {
+          block.deletions++;
+          oldIndex++;
+        } else {
+          block.additions++;
+          newIndex++;
+        }
+      }
+    }
+  }
+  const withIds = blocks.map(block => ({ id: blockID(file, block, before, after), ...block }));
+  return {
+    blocks: withIds,
+    additions: withIds.reduce((sum, block) => sum + block.additions, 0),
+    deletions: withIds.reduce((sum, block) => sum + block.deletions, 0)
+  };
+}
+
+// Builds a reviewable change from full file contents captured by the extension itself.
+export function changeFromContents(
+  file: string, status: FileChange["status"], beforeContent: string | undefined, afterContent: string | undefined,
+  extra: Pick<FileChange, "ignored" | "revertable"> = {}
+): FileChange {
+  const before = splitContentLines(beforeContent ?? "");
+  const after = splitContentLines(afterContent ?? "");
+  const { blocks, additions, deletions } = diffLines(file, before, after);
+  return {
+    file, status, additions, deletions, ...extra,
+    id: contentID(file, status, beforeContent, afterContent),
+    diff: { before, after, blocks }
+  };
+}
 
 export function parseChange(file: FileDiffInfo): FileChange {
   const { patch, more, ...summary } = file;
@@ -127,12 +297,7 @@ function parseTextDiff(file: FileDiffInfo): FileChange["diff"] {
   if (!blocks.length || before.length !== oldCount || after.length !== newCount ||
       blocks.reduce((n, item) => n + item.additions, 0) !== file.additions ||
       blocks.reduce((n, item) => n + item.deletions, 0) !== file.deletions) return "truncated";
-  for (const item of blocks) {
-    item.id = createHash("sha256").update(JSON.stringify([
-      file.file, item.oldIndex, item.newIndex, before.slice(item.oldIndex, item.oldIndex + item.deletions),
-      after.slice(item.newIndex, item.newIndex + item.additions)
-    ])).digest("hex").slice(0, 24);
-  }
+  for (const item of blocks) item.id = blockID(file.file, item, before, after);
   return { before, after, blocks };
 }
 

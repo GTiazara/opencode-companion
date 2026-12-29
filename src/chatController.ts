@@ -11,8 +11,13 @@ import { isMissingApi, OpenCodeGateway, subscribeWithReconnect } from "./openCod
 import { activeEditorAttachment, resolveExplorerFiles, resolveWorkspaceFile, searchWorkspaceFiles } from "./workspaceContext.js";
 import { captureNextTerminalOutput } from "./terminalOutput.js";
 import {
-  ChangeDiff, conversationChanges, type FileChange, prepareRevert, responseSnapshots, unchangedBetweenTurns, withLineEnding
+  ChangeDiff, conversationChanges, type FileChange, nextPromptID, prepareRevert, responseIDsByPrompt, responseSnapshots,
+  unchangedBetweenTurns, withLineEnding
 } from "./codeChanges.js";
+import {
+  cumulativeIgnoredChanges, diffIgnoredSnapshots, snapshotIgnoredFiles, turnFileChanges,
+  type IgnoredSnapshot, type IgnoredTurn
+} from "./ignoredChanges.js";
 import { isIncoming, type Incoming, type Outgoing, type Execution, type FormAnswer, type FormField } from "../media/chatProtocol.js";
 import { validateFormAnswer } from "./agentForms.js";
 import { isProviderAuthenticationError, type ServiceManager } from "./serviceManager.js";
@@ -26,14 +31,134 @@ type UserMessage = Extract<SessionMessageInfo, { type: "user" }>;
 type ReviewEdit = Extract<Incoming, { type: "undoReviewFile" | "undoReviewBlock" | "restoreReviewFile" }>;
 type SessionAction = { type: "archive" | "fork" | "compact" | "exportMarkdown"; sessionID: string } |
   Extract<Incoming, { type: "editMessage" }>;
+type IgnoredPending = {
+  baseline: IgnoredSnapshot;
+  source: "direct" | "inbox";
+  previousPromptID?: string;
+  promptID?: string;
+  ended: boolean;
+  after?: IgnoredSnapshot;
+};
 
 function modelKey(model: ModelRef): string {
   return JSON.stringify([model.providerID, model.id]);
 }
 
-function reviewStateKey(directory: string, sessionID: string): string {
+function workspaceKey(directory: string): string {
   const workspace = resolve(directory);
-  return `change-review:${encodeURIComponent(process.platform === "win32" ? workspace.toLowerCase() : workspace)}:${encodeURIComponent(sessionID)}`;
+  return encodeURIComponent(process.platform === "win32" ? workspace.toLowerCase() : workspace);
+}
+
+function reviewStateKey(directory: string, sessionID: string): string {
+  return `change-review:${workspaceKey(directory)}:${encodeURIComponent(sessionID)}`;
+}
+
+function stagedRevertKey(directory: string): string {
+  return `staged-revert:${workspaceKey(directory)}`;
+}
+
+function reviewRestoresKey(directory: string): string {
+  return `review-restores:${workspaceKey(directory)}`;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateStagedTurns(value: unknown): Map<string, string> | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const turns = new Map<string, string>();
+  for (const [sessionID, messageID] of Object.entries(value)) {
+    if (!sessionID || sessionID.length > 512 || typeof messageID !== "string" || !messageID || messageID.length > 512) {
+      return undefined;
+    }
+    turns.set(sessionID, messageID);
+  }
+  return turns;
+}
+
+function validateReviewRestores(value: unknown): Map<string, Map<string, string>> | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const restores = new Map<string, Map<string, string>>();
+  for (const [sessionID, files] of Object.entries(value)) {
+    if (!sessionID || sessionID.length > 512 || !isPlainObject(files)) return undefined;
+    const entries = new Map<string, string>();
+    for (const [fileID, content] of Object.entries(files)) {
+      if (!fileID || fileID.length > 1024 || typeof content !== "string") return undefined;
+      entries.set(fileID, content);
+    }
+    if (entries.size) restores.set(sessionID, entries);
+  }
+  return restores;
+}
+
+function conversationDraftsKey(directory: string): string {
+  return `conversation-drafts:${workspaceKey(directory)}`;
+}
+
+function validateStoredPromptFile(value: unknown): PromptFile | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const { uri, source, name, description, mention } = value;
+  if (typeof uri !== "string" || !uri || uri.length > 2_000_000 || !isPlainObject(source)) return undefined;
+  if (source.type === "uri") {
+    if (typeof source.uri !== "string" || !source.uri || source.uri.length > 4096) return undefined;
+  } else if (source.type !== "inline") {
+    return undefined;
+  }
+  if (name !== undefined && (typeof name !== "string" || name.length > 1024)) return undefined;
+  if (description !== undefined && (typeof description !== "string" || description.length > 4096)) return undefined;
+  if (mention !== undefined) {
+    if (!isPlainObject(mention) || !Number.isSafeInteger(mention.start) || !Number.isSafeInteger(mention.end) ||
+        (mention.start as number) < 0 || (mention.end as number) < (mention.start as number) ||
+        typeof mention.text !== "string" || !mention.text || mention.text.length > 1024) return undefined;
+  }
+  return {
+    uri,
+    source: source.type === "uri" ? { type: "uri", uri: source.uri as string } : { type: "inline" },
+    ...(name !== undefined ? { name } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(mention !== undefined
+      ? { mention: { start: mention.start as number, end: mention.end as number, text: mention.text as string } }
+      : {})
+  };
+}
+
+function validateStoredAttachment(value: unknown): ContextAttachment | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const { id, label, kind, file, mentionText } = value;
+  if (typeof id !== "string" || !id || id.length > 128) return undefined;
+  if (typeof label !== "string" || !label || label.length > 2048) return undefined;
+  if (kind !== "file" && kind !== "terminal") return undefined;
+  if (mentionText !== undefined && (typeof mentionText !== "string" || !mentionText || mentionText.length > 1024)) {
+    return undefined;
+  }
+  const promptFile = validateStoredPromptFile(file);
+  if (!promptFile) return undefined;
+  return { id, label, kind, file: promptFile, ...(mentionText !== undefined ? { mentionText } : {}) };
+}
+
+function validateConversationState(value: unknown):
+  { drafts: Map<string, string>; attachments: Map<string, Map<string, ContextAttachment>> } | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const { drafts, attachments } = value;
+  if (!isPlainObject(drafts) || !isPlainObject(attachments)) return undefined;
+  const parsedDrafts = new Map<string, string>();
+  for (const [sessionID, text] of Object.entries(drafts)) {
+    if (sessionID.length > 512 || typeof text !== "string" || text.length > 1_000_000) return undefined;
+    if (text) parsedDrafts.set(sessionID, text);
+  }
+  const parsedAttachments = new Map<string, Map<string, ContextAttachment>>();
+  for (const [sessionID, list] of Object.entries(attachments)) {
+    if (sessionID.length > 512 || !Array.isArray(list) || list.length > maxAttachments) return undefined;
+    const entries = new Map<string, ContextAttachment>();
+    for (const entry of list) {
+      const attachment = validateStoredAttachment(entry);
+      if (!attachment || entries.has(attachment.id)) return undefined;
+      entries.set(attachment.id, attachment);
+    }
+    if (entries.size) parsedAttachments.set(sessionID, entries);
+  }
+  return { drafts: parsedDrafts, attachments: parsedAttachments };
 }
 
 function isMissingPath(error: unknown): boolean {
@@ -67,10 +192,23 @@ export class Chat {
   private sessions = new Set<string>();
   private readonly sessionTitles = new Map<string, string>();
   private readonly stagedTurns = new Map<string, string>();
+  private stagedTurnsDirty = false;
+  private readonly storageWarnings: string[] = [];
   private readonly sessionAgents = new Map<string, string | undefined>();
   private sessionsEpoch = 0;
+  private readonly archivedSessionIDs = new Set<string>();
+  private historyArchived = false;
+  private sessionQuery = "";
+  private historyCursor?: string;
+  private historySessions: SessionInfo[] = [];
   private readonly sessionModels = new Map<string, ModelRef | undefined>();
-  private readonly attachments = new Map<string, ContextAttachment>();
+  private attachments = new Map<string, ContextAttachment>();
+  private readonly drafts = new Map<string, string>();
+  private readonly conversationAttachments = new Map<string, Map<string, ContextAttachment>>();
+  private draftTimer?: ReturnType<typeof setTimeout>;
+  private draftsDirty = false;
+  private conversationPersist: Promise<void> = Promise.resolve();
+  private initialDraftRestored = false;
   private readonly executions = new Map<string, Execution>();
   private readonly stopping = new Set<string>();
   private models = new Map<string, ModelRef>();
@@ -86,8 +224,17 @@ export class Chat {
   private refreshVersion = 0;
   private reviewFiles?: Map<string, FileChange>;
   private readonly reviewRestores = new Map<string, Map<string, string>>();
-  private permissionVersion = 0;
-  private formVersion = 0;
+  private readonly ignoredPending = new Map<string, IgnoredPending>();
+  private readonly ignoredTurns = new Map<string, IgnoredTurn[]>();
+  private readonly ignoredFinalizing = new Map<string, Promise<void>>();
+  private readonly ignoredStarting = new Map<string, Promise<void>>();
+  private ignoredRevision = 0;
+  private readonly permissionsBySession = new Map<string, PermissionRequest[]>();
+  private readonly permissionVersions = new Map<string, number>();
+  private readonly pendingFormsBySession = new Map<string, Set<string>>();
+  private readonly formVersions = new Map<string, number>();
+  private readonly attentionState = new Map<string, boolean>();
+  private readonly attentionSeen = new Map<string, Set<string>>();
   private forms = new Map<string, FormField[]>();
   private inboxVersion = 0;
   private inboxItems = new Set<string>();
@@ -115,8 +262,10 @@ export class Chat {
   constructor(
     private readonly webview: vscode.Webview, private readonly directory: string, private readonly diff: ChangeDiff,
     private readonly panel: { readonly visible: boolean } | undefined, private readonly reviewStorage: vscode.Memento,
-    private readonly serviceManager: ServiceManager
+    private readonly workspaceStorage: vscode.Memento, private readonly serviceManager: ServiceManager
   ) {
+    this.loadReviewState();
+    this.loadConversationState();
     this.messageListener = webview.onDidReceiveMessage((message: unknown) => {
       if (!isIncoming(message)) {
         this.error(new Error(vscode.l10n.t("Invalid chat request.")));
@@ -139,6 +288,11 @@ export class Chat {
   }
 
   dispose(): void {
+    if (this.draftTimer !== undefined) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = undefined;
+    }
+    if (this.draftsDirty) void this.persistConversationState();
     this.disposed = true;
     this.serviceManager.setEventStream("not started");
     this.finishInitialLoad();
@@ -149,6 +303,137 @@ export class Chat {
 
   private post(message: Outgoing): void {
     if (!this.disposed) void this.webview.postMessage(message);
+  }
+
+  private loadReviewState(): void {
+    const stagedKey = stagedRevertKey(this.directory);
+    const staged = this.workspaceStorage.get<unknown>(stagedKey);
+    if (staged !== undefined) {
+      const turns = validateStagedTurns(staged);
+      if (turns) {
+        for (const [sessionID, messageID] of turns) this.stagedTurns.set(sessionID, messageID);
+      } else {
+        this.storageWarnings.push(vscode.l10n.t("The saved staged revert state was invalid and has been cleared."));
+        this.clearWorkspaceState(stagedKey);
+      }
+    }
+    const restoresKey = reviewRestoresKey(this.directory);
+    const restores = this.workspaceStorage.get<unknown>(restoresKey);
+    if (restores !== undefined) {
+      const valid = validateReviewRestores(restores);
+      if (valid) {
+        for (const [sessionID, files] of valid) this.reviewRestores.set(sessionID, files);
+      } else {
+        this.storageWarnings.push(vscode.l10n.t("The saved review restores were invalid and have been cleared."));
+        this.clearWorkspaceState(restoresKey);
+      }
+    }
+  }
+
+  private loadConversationState(): void {
+    const key = conversationDraftsKey(this.directory);
+    const stored = this.workspaceStorage.get<unknown>(key);
+    if (stored === undefined) return;
+    const parsed = validateConversationState(stored);
+    if (!parsed) {
+      this.storageWarnings.push(vscode.l10n.t("The saved conversation drafts were invalid and have been cleared."));
+      this.clearWorkspaceState(key);
+      return;
+    }
+    for (const [sessionID, text] of parsed.drafts) this.drafts.set(sessionID, text);
+    for (const [sessionID, files] of parsed.attachments) this.conversationAttachments.set(sessionID, files);
+    this.attachments = new Map(this.conversationAttachments.get("") ?? []);
+  }
+
+  private serializeConversationState(): unknown {
+    const drafts = [...this.drafts].filter(([, text]) => text);
+    const attachments = [...this.conversationAttachments].filter(([, files]) => files.size);
+    if (!drafts.length && !attachments.length) return undefined;
+    return {
+      drafts: Object.fromEntries(drafts),
+      attachments: Object.fromEntries(attachments.map(([sessionID, files]) => [sessionID, [...files.values()]]))
+    };
+  }
+
+  private persistConversationState(): Promise<void> {
+    this.draftsDirty = false;
+    const key = conversationDraftsKey(this.directory);
+    const value = this.serializeConversationState();
+    this.conversationPersist = this.conversationPersist.catch(() => undefined).then(async () => {
+      try {
+        await this.workspaceStorage.update(key, value);
+      } catch (error) {
+        console.warn("OpenCode Prompt GUI: could not save conversation drafts.", error);
+      }
+    });
+    return this.conversationPersist;
+  }
+
+  private persistConversationNow(): Promise<void> {
+    if (this.draftTimer !== undefined) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = undefined;
+    }
+    return this.persistConversationState();
+  }
+
+  private scheduleConversationPersist(): void {
+    this.draftsDirty = true;
+    if (this.draftTimer !== undefined) clearTimeout(this.draftTimer);
+    this.draftTimer = setTimeout(() => {
+      this.draftTimer = undefined;
+      if (this.draftsDirty) void this.persistConversationState();
+    }, 250);
+  }
+
+  private async flushDrafts(): Promise<void> {
+    if (this.draftTimer !== undefined) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = undefined;
+    }
+    if (this.draftsDirty) await this.persistConversationState();
+  }
+
+  private syncCurrentAttachments(): void {
+    const key = this.sessionID ?? "";
+    if (this.attachments.size) this.conversationAttachments.set(key, new Map(this.attachments));
+    else this.conversationAttachments.delete(key);
+    void this.persistConversationNow();
+  }
+
+  private postStoredDraft(sessionID: string): void {
+    if (sessionID !== (this.sessionID ?? "")) return;
+    const text = this.drafts.get(sessionID) ?? "";
+    const attachments = [...this.attachments.values()].map(({ id, label }) => ({ id, label }));
+    if (!text && !attachments.length) return;
+    this.post({ type: "draft", sessionID, text, ...(attachments.length ? { attachments } : {}) });
+  }
+
+  private clearWorkspaceState(key: string): void {
+    void Promise.resolve(this.workspaceStorage.update(key, undefined))
+      .catch(error => console.warn("OpenCode Prompt GUI: could not clear saved workspace state.", error));
+  }
+
+  private async persistStagedTurns(): Promise<void> {
+    this.stagedTurnsDirty = false;
+    try {
+      await this.workspaceStorage.update(stagedRevertKey(this.directory),
+        this.stagedTurns.size ? Object.fromEntries(this.stagedTurns) : undefined);
+    } catch (error) {
+      this.stagedTurnsDirty = true;
+      console.warn("OpenCode Prompt GUI: could not save staged revert state.", error);
+    }
+  }
+
+  private async persistReviewRestores(): Promise<void> {
+    try {
+      await this.workspaceStorage.update(reviewRestoresKey(this.directory),
+        this.reviewRestores.size
+          ? Object.fromEntries([...this.reviewRestores].map(([sessionID, files]) => [sessionID, Object.fromEntries(files)]))
+          : undefined);
+    } catch (error) {
+      console.warn("OpenCode Prompt GUI: could not save review restores.", error);
+    }
   }
 
   private error(error: unknown): void {
@@ -213,6 +498,7 @@ export class Chat {
   }
 
   private async loadChat(): Promise<void> {
+    for (const warning of this.storageWarnings.splice(0)) this.error(new Error(warning));
     if (!this.client) {
       await this.connect();
       if (this.disposed) return;
@@ -232,6 +518,9 @@ export class Chat {
     const sessionID = this.sessionID;
     if (sessionID && !this.disposed) {
       await this.refreshSession(sessionID);
+    } else if (!sessionID && !this.initialDraftRestored && !this.disposed) {
+      this.initialDraftRestored = true;
+      this.postStoredDraft("");
     }
   }
 
@@ -249,60 +538,123 @@ export class Chat {
   private rememberSession(session: SessionInfo): string {
     const title = session.title || vscode.l10n.t("Untitled conversation");
     this.sessions.add(session.id);
+    if (this.historyArchived) this.archivedSessionIDs.add(session.id);
+    else this.archivedSessionIDs.delete(session.id);
     this.sessionModels.set(session.id, session.model);
     this.sessionAgents.set(session.id, session.agent);
     this.sessionTitles.set(session.id, title);
     this.usage.set(session.id, usageTotals(session));
-    if (session.revert?.snapshot) this.stagedTurns.set(session.id, session.revert.messageID);
-    else this.stagedTurns.delete(session.id);
+    if (session.revert?.snapshot && session.revert.messageID && this.stagedTurns.get(session.id) !== session.revert.messageID) {
+      this.stagedTurns.set(session.id, session.revert.messageID);
+      this.stagedTurnsDirty = true;
+    }
     return title;
   }
 
   private async listSessions(query = ""): Promise<void> {
     const client = this.getClient();
-    const epoch = this.sessionsEpoch;
-    const result = await client.listSessions(query || undefined);
+    const epoch = ++this.sessionsEpoch;
+    this.sessionQuery = query;
+    this.historySessions = [];
+    this.historyCursor = undefined;
+    const archived = this.historyArchived;
+    const result = await client.listSessions(query || undefined, undefined, archived);
     if (this.disposed || epoch !== this.sessionsEpoch) return;
-    if (!query) {
+    this.historySessions = result.data;
+    this.historyCursor = result.cursor?.next ?? undefined;
+    if (!query && !archived) {
       // Keep the open conversation usable even when it falls outside the latest page.
       const kept = new Set(result.data.map(session => session.id));
       if (this.sessionID && this.sessions.has(this.sessionID)) kept.add(this.sessionID);
-      for (const map of [this.sessionTitles, this.sessionModels, this.sessionAgents, this.usage]) {
+      for (const map of [this.sessionTitles, this.sessionModels, this.sessionAgents, this.usage,
+        this.permissionsBySession, this.permissionVersions, this.pendingFormsBySession, this.formVersions,
+        this.attentionState, this.attentionSeen]) {
         for (const id of map.keys()) if (!kept.has(id)) map.delete(id);
+      }
+      for (const id of new Set([
+        ...this.ignoredTurns.keys(), ...this.ignoredPending.keys(),
+        ...this.ignoredFinalizing.keys(), ...this.ignoredStarting.keys()
+      ])) {
+        if (!kept.has(id)) this.clearIgnoredSession(id);
       }
       this.sessions = kept;
     }
-    const sessions = result.data.map(session => ({ id: session.id, title: this.rememberSession(session) }));
-    if (this.sessionID) this.postUsage(this.sessionID);
-    this.post({ type: "sessions", sessions, truncated: Boolean(result.cursor.next), ...(query ? { query } : {}) });
+    await this.postHistorySessions(query, archived);
   }
 
-  private forgetSession(sessionID: string): void {
+  private async postHistorySessions(query: string, archived: boolean): Promise<void> {
+    const sessions = this.historySessions.map(session => ({
+      id: session.id, title: this.rememberSession(session),
+      ...(this.attentionState.get(session.id) ? { attention: true } : {})
+    }));
+    if (this.stagedTurnsDirty) await this.persistStagedTurns();
+    if (this.sessionID) this.postUsage(this.sessionID);
+    this.post({
+      type: "sessions", sessions, truncated: Boolean(this.historyCursor),
+      ...(query ? { query } : {}), ...(archived ? { archived: true } : {})
+    });
+  }
+
+  private async loadMoreSessions(): Promise<void> {
+    if (!this.historyCursor) return;
+    const client = this.getClient();
+    const epoch = this.sessionsEpoch;
+    const cursor = this.historyCursor;
+    const query = this.sessionQuery;
+    const archived = this.historyArchived;
+    const result = await client.listSessions(query || undefined, cursor, archived);
+    if (this.disposed || epoch !== this.sessionsEpoch || cursor !== this.historyCursor ||
+        query !== this.sessionQuery || archived !== this.historyArchived) return;
+    this.historyCursor = result.cursor?.next ?? undefined;
+    const seen = new Set(this.historySessions.map(session => session.id));
+    for (const session of result.data) {
+      if (seen.has(session.id)) continue;
+      seen.add(session.id);
+      this.historySessions.push(session);
+    }
+    await this.postHistorySessions(query, archived);
+  }
+
+  private async forgetSession(sessionID: string, keepDraft = false): Promise<void> {
     this.sessionsEpoch++;
     this.sessions.delete(sessionID);
-    this.reviewRestores.delete(sessionID);
+    this.archivedSessionIDs.delete(sessionID);
+    const hadRestores = this.reviewRestores.delete(sessionID);
     this.sessionTitles.delete(sessionID);
-    this.stagedTurns.delete(sessionID);
+    const hadStaged = this.stagedTurns.delete(sessionID);
+    const hadDraft = !keepDraft && this.drafts.delete(sessionID);
+    const hadAttachments = !keepDraft && this.conversationAttachments.delete(sessionID);
     this.sessionModels.delete(sessionID);
     this.sessionAgents.delete(sessionID);
     this.executions.delete(sessionID);
     this.usage.delete(sessionID);
     this.contexts.delete(sessionID);
     this.compacting.delete(sessionID);
-    if (this.sessionID === sessionID) {
+    this.permissionsBySession.delete(sessionID);
+    this.permissionVersions.delete(sessionID);
+    this.pendingFormsBySession.delete(sessionID);
+    this.formVersions.delete(sessionID);
+    this.attentionState.delete(sessionID);
+    this.attentionSeen.delete(sessionID);
+    this.clearIgnoredSession(sessionID);
+    const wasCurrent = this.sessionID === sessionID;
+    if (wasCurrent) {
       this.sessionID = undefined;
+      this.attachments = new Map(this.conversationAttachments.get("") ?? []);
       this.snapshots = responseSnapshots([]);
       this.reviewFiles = undefined;
       this.refreshVersion++;
-      this.permissionVersion++;
-      this.formVersion++;
       this.forms.clear();
       this.inboxVersion++;
       this.inboxItems.clear();
       this.inboxAvailable = false;
       this.userMessages.clear();
     }
+    if (hadStaged) await this.persistStagedTurns();
+    if (hadRestores) await this.persistReviewRestores();
+    if (hadDraft || hadAttachments) await this.persistConversationNow();
     this.post({ type: "deleted", sessionID });
+    if (wasCurrent) this.postStoredDraft("");
   }
 
   private postUsage(sessionID: string): void {
@@ -407,11 +759,186 @@ export class Chat {
     return messages;
   }
 
+  private resolveIgnoredPromptID(messages: SessionMessageInfo[], pending: IgnoredPending): string | undefined {
+    if (pending.promptID && messages.some(message => message.type === "user" && message.id === pending.promptID)) {
+      return pending.promptID;
+    }
+    return nextPromptID(messages, pending.previousPromptID) ?? pending.promptID;
+  }
+
+  private trackIgnoredStart<T>(sessionID: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.ignoredStarting.get(sessionID);
+    const run = (previous ?? Promise.resolve()).then(task);
+    const tracked = run.then(() => undefined, () => undefined);
+    this.ignoredStarting.set(sessionID, tracked);
+    void tracked.then(() => {
+      if (this.ignoredStarting.get(sessionID) === tracked) this.ignoredStarting.delete(sessionID);
+    });
+    return run;
+  }
+
+  private async finalizeIgnoredTurn(sessionID: string): Promise<void> {
+    const pending = this.ignoredPending.get(sessionID);
+    if (!pending || !pending.ended || this.disposed) return;
+    let after = pending.after;
+    if (!after) {
+      after = await snapshotIgnoredFiles(this.directory);
+      if (!after) {
+        if (this.ignoredPending.get(sessionID) === pending) this.ignoredPending.delete(sessionID);
+        return;
+      }
+      pending.after = after;
+    }
+    if (this.disposed || this.ignoredPending.get(sessionID) !== pending) return;
+    if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) {
+      this.ignoredPending.delete(sessionID);
+      return;
+    }
+    let promptID = pending.promptID;
+    if (!promptID) {
+      try {
+        const messages = await this.loadMessages(sessionID, () =>
+          !this.disposed && (sessionID === this.sessionID || this.sessions.has(sessionID)));
+        promptID = this.resolveIgnoredPromptID(messages, pending);
+        if (promptID) pending.promptID = promptID;
+      } catch (error) {
+        console.warn("OpenCode Prompt GUI: could not resolve the prompt for ignored files.", error);
+      }
+    }
+    if (this.disposed || this.ignoredPending.get(sessionID) !== pending) return;
+    this.ignoredPending.delete(sessionID);
+    const changes = diffIgnoredSnapshots(pending.baseline, after);
+    if (!changes.size) return;
+    const turn: IgnoredTurn = {
+      changes,
+      ...(promptID ? { promptID } : {}),
+      ...(pending.previousPromptID ? { previousPromptID: pending.previousPromptID } : {})
+    };
+    const turns = this.ignoredTurns.get(sessionID) ?? [];
+    turns.push(turn);
+    this.ignoredTurns.set(sessionID, turns);
+    this.ignoredRevision++;
+    if (sessionID === this.sessionID) this.reviewFiles = undefined;
+  }
+
+  private finishIgnoredTurn(sessionID: string): Promise<void> {
+    const finalizing = this.ignoredFinalizing.get(sessionID);
+    if (finalizing) return finalizing;
+    let job: Promise<void>;
+    job = this.finalizeIgnoredTurn(sessionID).finally(() => {
+      if (this.ignoredFinalizing.get(sessionID) === job) this.ignoredFinalizing.delete(sessionID);
+    });
+    this.ignoredFinalizing.set(sessionID, job);
+    return job;
+  }
+
+  private async endIgnoredTurn(sessionID: string): Promise<void> {
+    const pending = this.ignoredPending.get(sessionID);
+    if (!pending) return;
+    pending.ended = true;
+    await this.finishIgnoredTurn(sessionID);
+  }
+
+  private async finishPendingIgnored(sessionID: string): Promise<void> {
+    const starting = this.ignoredStarting.get(sessionID);
+    if (starting) await starting;
+    const pending = this.ignoredPending.get(sessionID);
+    if (pending) {
+      pending.ended = true;
+      await this.finishIgnoredTurn(sessionID);
+    }
+    const finalizing = this.ignoredFinalizing.get(sessionID);
+    if (finalizing) await finalizing;
+  }
+
+  private startInboxIgnoredTurn(sessionID: string, inboxID: string): void {
+    const existing = this.ignoredPending.get(sessionID);
+    if (existing && (existing.source === "direct" || existing.promptID === inboxID)) return;
+    void this.trackIgnoredStart(sessionID, async () => {
+      if (this.disposed) return;
+      const current = this.ignoredPending.get(sessionID);
+      if (current) {
+        if (current.source === "direct" || current.promptID === inboxID) return;
+        current.ended = true;
+        await this.finishIgnoredTurn(sessionID);
+      }
+      if (this.disposed || this.ignoredPending.has(sessionID)) return;
+      if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return;
+      const previousPromptID = this.lastPrompt?.sessionID === sessionID && this.lastPrompt.id
+        ? this.lastPrompt.id : undefined;
+      const baseline = await snapshotIgnoredFiles(this.directory);
+      if (!baseline || this.disposed || this.ignoredPending.has(sessionID)) return;
+      if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return;
+      this.ignoredPending.set(sessionID, {
+        baseline, source: "inbox", ...(previousPromptID ? { previousPromptID } : {}), promptID: inboxID, ended: false
+      });
+    }).catch(error => this.error(error));
+  }
+
+  private async syncIgnoredTurns(sessionID: string, messages: SessionMessageInfo[]): Promise<void> {
+    const starting = this.ignoredStarting.get(sessionID);
+    if (starting) await starting;
+    const pending = this.ignoredPending.get(sessionID);
+    if (pending) {
+      const resolved = this.resolveIgnoredPromptID(messages, pending);
+      if (resolved && resolved !== pending.promptID) pending.promptID = resolved;
+      if (pending.ended) await this.finishIgnoredTurn(sessionID);
+    }
+    const finalizing = this.ignoredFinalizing.get(sessionID);
+    if (finalizing) await finalizing;
+    const turns = this.ignoredTurns.get(sessionID);
+    if (!turns?.length) return;
+    const responses = responseIDsByPrompt(messages);
+    let changed = false;
+    for (const turn of turns) {
+      if (!turn.promptID) continue;
+      const responseID = responses.get(turn.promptID);
+      if (responseID && responseID !== turn.responseID) {
+        turn.responseID = responseID;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.ignoredRevision++;
+      if (sessionID === this.sessionID) this.reviewFiles = undefined;
+    }
+  }
+
+  private ignoredResponseIDs(sessionID: string): string[] {
+    const ids = new Set<string>();
+    for (const turn of this.ignoredTurns.get(sessionID) ?? []) {
+      if (turn.responseID) ids.add(turn.responseID);
+    }
+    return [...ids];
+  }
+
+  private ignoredResponseChanges(sessionID: string, messageID: string): Map<string, FileChange> {
+    const turns = this.ignoredTurns.get(sessionID)?.filter(turn => turn.responseID === messageID) ?? [];
+    if (turns.length === 1) return turnFileChanges(turns[0]!);
+    return turns.length ? cumulativeIgnoredChanges(turns) : new Map();
+  }
+
+  private clearIgnoredSession(sessionID: string): void {
+    const had = this.ignoredTurns.has(sessionID) || this.ignoredPending.has(sessionID) ||
+      this.ignoredFinalizing.has(sessionID) || this.ignoredStarting.has(sessionID);
+    this.ignoredTurns.delete(sessionID);
+    this.ignoredPending.delete(sessionID);
+    this.ignoredFinalizing.delete(sessionID);
+    this.ignoredStarting.delete(sessionID);
+    if (had) {
+      this.ignoredRevision++;
+      if (sessionID === this.sessionID) this.reviewFiles = undefined;
+    }
+  }
+
   private async refreshMessages(sessionID: string): Promise<number | undefined> {
     const version = ++this.refreshVersion;
     const client = this.getClient();
     const messages = await this.loadMessages(sessionID, () => sessionID === this.sessionID && version === this.refreshVersion);
     if (sessionID === this.sessionID && version === this.refreshVersion) {
+      if (this.disposed) return;
+      await this.syncIgnoredTurns(sessionID, messages);
+      if (this.disposed || sessionID !== this.sessionID || version !== this.refreshVersion) return;
       const transcript = toChatMessages(messages);
       this.userMessages = new Map(messages.flatMap(message => message.type === "user" ? [[message.id, message] as const] : []));
       const previousPrompt = this.lastPrompt;
@@ -440,15 +967,25 @@ export class Chat {
       if (vscode.workspace.isTrusted && (this.snapshots.size || this.stagedTurns.has(sessionID))) {
         try {
           const { revert } = await client.getSession(sessionID);
-          if (revert?.snapshot) turnChange = { messageID: revert.messageID, action: "restore" };
-          else if (!revert && this.undoablePrompt) turnChange = { messageID: this.undoablePrompt, action: "undo" };
+          if (revert?.snapshot && revert.messageID) {
+            if (this.stagedTurns.get(sessionID) !== revert.messageID) {
+              this.stagedTurns.set(sessionID, revert.messageID);
+              await this.persistStagedTurns();
+            }
+            turnChange = { messageID: revert.messageID, action: "restore" };
+          } else {
+            const forgot = this.stagedTurns.delete(sessionID);
+            if (forgot) await this.persistStagedTurns();
+            if (!revert && this.undoablePrompt) turnChange = { messageID: this.undoablePrompt, action: "undo" };
+          }
         } catch (error) {
           console.warn("OpenCode Prompt GUI: could not read revert state.", error);
         }
       }
       if (this.disposed || sessionID !== this.sessionID || version !== this.refreshVersion) return;
+      const changeIDs = [...new Set([...this.snapshots.keys(), ...this.ignoredResponseIDs(sessionID)])];
       this.post({ type: "messages", sessionID, messages: transcript, retryID: vscode.workspace.isTrusted ? this.lastPrompt?.id : undefined,
-        changeIDs: [...this.snapshots.keys()], turnChange });
+        changeIDs, turnChange });
       const context = contextTokens(messages);
       if (context === undefined) this.contexts.delete(sessionID);
       else this.contexts.set(sessionID, context);
@@ -494,9 +1031,10 @@ export class Chat {
       if (action === "undo") {
         await client.stageRevert(sessionID, messageID);
         this.stagedTurns.set(sessionID, messageID);
+        await this.persistStagedTurns();
       } else {
         await client.restoreRevert(sessionID);
-        this.stagedTurns.delete(sessionID);
+        if (this.stagedTurns.delete(sessionID)) await this.persistStagedTurns();
       }
       if (sessionID === this.sessionID) await this.refreshSession(sessionID);
     } finally {
@@ -517,11 +1055,16 @@ export class Chat {
     }
     if (this.reviewFiles) return this.reviewFiles;
     const snapshots = this.snapshots;
+    const revision = this.ignoredRevision;
     const files = await conversationChanges(snapshots.values(), (from, to) => this.loadDiff(sessionID, from, to));
-    if (this.disposed || sessionID !== this.sessionID || snapshots !== this.snapshots) {
+    if (this.disposed || sessionID !== this.sessionID || snapshots !== this.snapshots || revision !== this.ignoredRevision) {
       throw new Error(vscode.l10n.t("The conversation changed while loading its review."));
     }
-    return this.reviewFiles ??= files;
+    const merged = new Map(files);
+    for (const [path, change] of cumulativeIgnoredChanges(this.ignoredTurns.get(sessionID) ?? [])) {
+      if (!merged.has(path)) merged.set(path, change);
+    }
+    return this.reviewFiles ??= merged;
   }
 
   private async loadReviewChanges(sessionID: string, background = false): Promise<void> {
@@ -536,6 +1079,19 @@ export class Chat {
       });
       return;
     }
+    const restores = this.reviewRestores.get(sessionID);
+    if (restores) {
+      const currentIDs = new Set([...files.values()].map(file => file.id));
+      let changed = false;
+      for (const id of [...restores.keys()]) {
+        if (!currentIDs.has(id)) {
+          restores.delete(id);
+          changed = true;
+        }
+      }
+      if (!restores.size) this.reviewRestores.delete(sessionID);
+      if (changed) await this.persistReviewRestores();
+    }
     const decisions = new Set(this.reviewStorage.get<string[]>(reviewStateKey(this.directory, sessionID), []));
     this.post({
       type: "conversationChanges", sessionID,
@@ -544,6 +1100,8 @@ export class Chat {
         textDiff: file.diff !== "non-text", complete: typeof file.diff !== "string",
         reviewed: decisions.has(file.id),
         restoreAvailable: this.reviewRestores.get(sessionID)?.has(file.id) ?? false,
+        ...(file.ignored ? { ignored: true } : {}),
+        ...(file.revertable === false ? { undoable: false } : {}),
         blocks: typeof file.diff === "string" ? [] : file.diff.blocks.map(block => ({
           id: block.id, line: (block.additions ? block.newIndex : block.oldIndex) + 1,
           additions: block.additions, deletions: block.deletions,
@@ -668,7 +1226,10 @@ export class Chat {
       }
     };
     validate();
-    if (!restoring && !await unchangedBetweenTurns(this.snapshots.values(), path, diff, block,
+    if (!restoring && file.revertable === false) {
+      throw new Error(vscode.l10n.t("This file changed between OpenCode turns. This change cannot be undone safely."));
+    }
+    if (!restoring && !file.ignored && !await unchangedBetweenTurns(this.snapshots.values(), path, diff, block,
       promptID => this.loadDiff(sessionID, promptID, promptID))) {
       throw new Error(vscode.l10n.t("This file changed between OpenCode turns. This change cannot be undone safely."));
     }
@@ -693,6 +1254,7 @@ export class Chat {
         restores.set(file.id, content);
         this.reviewRestores.set(sessionID, restores);
       }
+      await this.persistReviewRestores();
     } else {
       const document = await vscode.workspace.openTextDocument(uri);
       const editor = await vscode.window.showTextDocument(document);
@@ -756,63 +1318,86 @@ export class Chat {
       // The service no longer has a running turn, but may not have replayed its terminal event.
       this.executions.delete(sessionID);
       this.postExecution(sessionID);
+      const hadIgnored = this.ignoredPending.has(sessionID) || this.ignoredFinalizing.has(sessionID);
+      await this.endIgnoredTurn(sessionID);
+      if (this.disposed || client !== this.client || sessionID !== this.sessionID) return;
+      if (hadIgnored && !isRunning(this.executions.get(sessionID))) await this.refreshMessages(sessionID);
     }
   }
 
   private async refreshPermissions(sessionID: string): Promise<void> {
-    const version = ++this.permissionVersion;
+    const version = (this.permissionVersions.get(sessionID) ?? 0) + 1;
+    this.permissionVersions.set(sessionID, version);
     const permissions = await this.getClient().listPermissions(sessionID);
-    if (sessionID === this.sessionID && version === this.permissionVersion) {
-      this.post({ type: "permissions", permissions: permissions.map(this.permissionView) });
+    if (this.disposed || version !== this.permissionVersions.get(sessionID)) return;
+    if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return;
+    this.permissionsBySession.set(sessionID, permissions);
+    if (sessionID === this.sessionID) {
+      this.post({ type: "permissions", sessionID, permissions: permissions.map(permission => this.permissionView(permission)) });
     }
+    this.updateAttention(sessionID);
   }
 
   private async refreshForms(sessionID: string): Promise<void> {
-    const version = ++this.formVersion;
+    const version = (this.formVersions.get(sessionID) ?? 0) + 1;
+    this.formVersions.set(sessionID, version);
+    const current = () => !this.disposed && version === this.formVersions.get(sessionID) &&
+      (this.sessions.has(sessionID) || sessionID === this.sessionID);
     try {
       const forms = await this.getClient().listForms(sessionID);
-      if (this.disposed || sessionID !== this.sessionID || version !== this.formVersion) return;
-      const views = forms.map(form => ({
-        id: form.id, title: form.title, fields: form.fields.map(field => ({
-          key: field.key, type: field.type, ...(field.title ? { title: field.title } : {}),
-          ...(field.description ? { description: field.description } : {}),
-          ...("required" in field && field.required !== undefined ? { required: field.required } : {}),
-          ...("hidden" in field && field.hidden !== undefined ? { hidden: field.hidden } : {}),
-          ...("default" in field && field.default !== undefined ? { default: field.default } : {}),
-          ...(field.type === "string" && field.placeholder ? { placeholder: field.placeholder } : {}),
-          ...(field.type === "string" && field.format ? { format: field.format } : {}),
-          ...(field.type === "string" && field.pattern ? { pattern: field.pattern } : {}),
-          ...((field.type === "string" || field.type === "multiselect") && field.options ? { options: field.options.map(option => ({
-            value: option.value, label: option.label, ...(option.description ? { description: option.description } : {})
-          })) } : {}),
-          ...(field.type === "number" || field.type === "integer" ? {
-            ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
-            ...(field.maximum !== undefined ? { maximum: field.maximum } : {})
-          } : {}),
-          ...(field.type === "string" ? {
-            ...(field.minLength !== undefined ? { minLength: field.minLength } : {}),
-            ...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {}),
-            ...(field.custom !== undefined ? { custom: field.custom } : {})
-          } : {}),
-          ...(field.type === "multiselect" ? {
-            ...(field.minItems !== undefined ? { minItems: field.minItems } : {}),
-            ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}),
-            ...(field.custom !== undefined ? { custom: field.custom } : {})
-          } : {}),
-          ...(field.type === "external" ? { url: field.url } : {}),
-          ...("when" in field && field.when?.length ? { when: field.when } : {})
-        } as FormField))
-      }));
-      this.forms = new Map(views.map(form => [form.id, form.fields]));
-      this.serviceManager.noteCapability("Forms", "available");
-      this.post({ type: "forms", sessionID, supported: true, forms: views });
+      if (!current()) return;
+      this.pendingFormsBySession.set(sessionID, new Set(forms.map(form => form.id)));
+      if (sessionID === this.sessionID) {
+        const views = forms.map(form => ({
+          id: form.id, title: form.title, fields: form.fields.map(field => ({
+            key: field.key, type: field.type, ...(field.title ? { title: field.title } : {}),
+            ...(field.description ? { description: field.description } : {}),
+            ...("required" in field && field.required !== undefined ? { required: field.required } : {}),
+            ...("hidden" in field && field.hidden !== undefined ? { hidden: field.hidden } : {}),
+            ...("default" in field && field.default !== undefined ? { default: field.default } : {}),
+            ...(field.type === "string" && field.placeholder ? { placeholder: field.placeholder } : {}),
+            ...(field.type === "string" && field.format ? { format: field.format } : {}),
+            ...(field.type === "string" && field.pattern ? { pattern: field.pattern } : {}),
+            ...((field.type === "string" || field.type === "multiselect") && field.options ? { options: field.options.map(option => ({
+              value: option.value, label: option.label, ...(option.description ? { description: option.description } : {})
+            })) } : {}),
+            ...(field.type === "number" || field.type === "integer" ? {
+              ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
+              ...(field.maximum !== undefined ? { maximum: field.maximum } : {})
+            } : {}),
+            ...(field.type === "string" ? {
+              ...(field.minLength !== undefined ? { minLength: field.minLength } : {}),
+              ...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {}),
+              ...(field.custom !== undefined ? { custom: field.custom } : {})
+            } : {}),
+            ...(field.type === "multiselect" ? {
+              ...(field.minItems !== undefined ? { minItems: field.minItems } : {}),
+              ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}),
+              ...(field.custom !== undefined ? { custom: field.custom } : {})
+            } : {}),
+            ...(field.type === "external" ? { url: field.url } : {}),
+            ...("when" in field && field.when?.length ? { when: field.when } : {})
+          } as FormField))
+        }));
+        this.forms = new Map(views.map(form => [form.id, form.fields]));
+        this.serviceManager.noteCapability("Forms", "available");
+        this.post({ type: "forms", sessionID, supported: true, forms: views });
+      }
+      this.updateAttention(sessionID);
     } catch (error) {
-      if (this.disposed || sessionID !== this.sessionID || version !== this.formVersion) return;
-      if (!isMissingApi(error)) throw error;
-      this.forms.clear();
-      this.serviceManager.noteCapability("Forms", "unavailable");
-      console.warn("OpenCode Prompt GUI: interactive forms are not supported by this OpenCode service.");
-      this.post({ type: "forms", sessionID, supported: false, forms: [] });
+      if (!current()) return;
+      if (!isMissingApi(error)) {
+        if (sessionID === this.sessionID) throw error;
+        return;
+      }
+      this.pendingFormsBySession.set(sessionID, new Set());
+      if (sessionID === this.sessionID) {
+        this.forms.clear();
+        this.serviceManager.noteCapability("Forms", "unavailable");
+        console.warn("OpenCode Prompt GUI: interactive forms are not supported by this OpenCode service.");
+        this.post({ type: "forms", sessionID, supported: false, forms: [] });
+      }
+      this.updateAttention(sessionID);
     }
   }
 
@@ -845,11 +1430,75 @@ export class Chat {
     return { id: permission.id, action: permission.action, resources: permission.resources, message: permission.message };
   }
 
+  private pendingAttentionKeys(sessionID: string): Set<string> {
+    const keys = new Set<string>();
+    for (const permission of this.permissionsBySession.get(sessionID) ?? []) keys.add(`permission:${permission.id}`);
+    for (const formID of this.pendingFormsBySession.get(sessionID) ?? []) keys.add(`form:${formID}`);
+    return keys;
+  }
+
+  private updateAttention(sessionID: string): void {
+    if (this.disposed) return;
+    if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return;
+    const keys = this.pendingAttentionKeys(sessionID);
+    const seen = this.attentionSeen.get(sessionID) ?? new Set<string>();
+    for (const key of [...seen]) if (!keys.has(key)) seen.delete(key);
+    if (keys.size) this.attentionSeen.set(sessionID, seen);
+    else this.attentionSeen.delete(sessionID);
+    const attention = sessionID !== this.sessionID && keys.size > 0;
+    const previous = this.attentionState.get(sessionID);
+    if (previous !== attention) {
+      this.attentionState.set(sessionID, attention);
+      if (previous !== undefined || attention) this.post({ type: "sessionAttention", sessionID, attention });
+    }
+    if (sessionID === this.sessionID) {
+      for (const key of keys) seen.add(key);
+      if (keys.size) this.attentionSeen.set(sessionID, seen);
+      return;
+    }
+    if (!attention) return;
+    const unseen = [...keys].filter(key => !seen.has(key));
+    if (!unseen.length) return;
+    for (const key of unseen) seen.add(key);
+    this.attentionSeen.set(sessionID, seen);
+    void this.notifyAttention(sessionID, unseen[0]!.startsWith("permission:") ? "permission" : "form")
+      .catch(error => this.error(error));
+  }
+
+  private async notifyAttention(sessionID: string, kind: "permission" | "form"): Promise<void> {
+    if (!vscode.workspace.getConfiguration("opencodeCompanion").get<boolean>("notifications", true)) return;
+    if (this.disposed || sessionID === this.sessionID || !this.sessions.has(sessionID)) return;
+    const title = this.sessionTitles.get(sessionID) ?? vscode.l10n.t("Untitled conversation");
+    const open = vscode.l10n.t("Open");
+    const choice = kind === "permission"
+      ? await vscode.window.showInformationMessage(vscode.l10n.t('"{0}" is waiting for your permission.', title), open)
+      : await vscode.window.showInformationMessage(vscode.l10n.t('"{0}" is waiting for your answer.', title), open);
+    if (choice !== open || this.disposed) return;
+    await vscode.commands.executeCommand("opencodeCompanion.chat.focus");
+    if (sessionID !== this.sessionID && this.sessions.has(sessionID)) await this.select(sessionID);
+  }
+
   private async select(sessionID: string, preserveAttachments = false): Promise<void> {
     if (!this.sessions.has(sessionID)) throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
-    if (this.sessionID !== sessionID && !preserveAttachments) this.clearAttachments();
+    if (this.draftTimer !== undefined || this.draftsDirty) await this.flushDrafts();
+    const previousSessionID = this.sessionID;
+    if (preserveAttachments) {
+      if (previousSessionID === undefined) {
+        const draft = this.drafts.get("");
+        if (draft) this.drafts.set(sessionID, draft);
+        this.drafts.delete("");
+        const stored = this.conversationAttachments.get("");
+        this.conversationAttachments.delete("");
+        if (stored?.size) this.conversationAttachments.set(sessionID, new Map(stored));
+        else if (this.attachments.size) this.conversationAttachments.set(sessionID, new Map(this.attachments));
+        void this.persistConversationNow();
+      } else if (previousSessionID !== sessionID) {
+        this.attachments = new Map(this.conversationAttachments.get(sessionID) ?? []);
+      }
+    } else {
+      this.attachments = new Map(this.conversationAttachments.get(sessionID) ?? []);
+    }
     if (this.sessionID !== sessionID) {
-      this.formVersion++;
       this.forms.clear();
     }
     this.sessionID = sessionID;
@@ -866,18 +1515,16 @@ export class Chat {
     this.post({
       type: "selected", sessionID,
       title: this.sessionTitles.get(sessionID) ?? vscode.l10n.t("Untitled conversation"),
-      ...(preserveAttachments ? { preserveAttachments: true } : {})
+      ...(preserveAttachments ? { preserveAttachments: true } : {}),
+      ...(this.archivedSessionIDs.has(sessionID) ? { archived: true } : {})
     });
     this.postModelSelection();
     this.postAgentSelection();
     this.postExecution(sessionID);
+    this.postStoredDraft(sessionID);
+    if (previousSessionID && previousSessionID !== sessionID) this.updateAttention(previousSessionID);
+    this.updateAttention(sessionID);
     await this.refreshSession(sessionID);
-  }
-
-  private clearAttachments(): void {
-    if (!this.attachments.size) return;
-    this.attachments.clear();
-    this.post({ type: "attachmentsCleared" });
   }
 
   private addAttachment(attachment: Omit<ContextAttachment, "id">, source?: "explorer"): void {
@@ -887,6 +1534,7 @@ export class Chat {
     const id = randomUUID();
     this.attachments.set(id, { ...attachment, id });
     this.post({ type: "attachmentAdded", id, label: attachment.label, kind: attachment.kind, source });
+    this.syncCurrentAttachments();
   }
 
   private async attachActiveEditor(): Promise<void> {
@@ -983,6 +1631,7 @@ export class Chat {
     }
     const prompt = message.type === "editMessage" ? this.userMessages.get(message.messageID) : undefined;
     if (message.type === "editMessage" && !prompt) throw new Error(vscode.l10n.t("This message is no longer available."));
+    if (this.draftTimer !== undefined || this.draftsDirty) await this.flushDrafts();
     this.changingSession = true;
     try {
       const client = this.getClient();
@@ -995,7 +1644,9 @@ export class Chat {
         await vscode.window.showTextDocument(document, { preview: false });
       } else if (message.type === "archive") {
         await client.archiveSession(sessionID);
-        this.forgetSession(sessionID);
+        await this.forgetSession(sessionID, true);
+        this.archivedSessionIDs.add(sessionID);
+        this.post({ type: "archivedChanged", sessionID, archived: true });
         await this.listSessions();
         void this.offerUnarchive(sessionID, title).catch(error => this.error(error));
       } else if (message.type === "compact") {
@@ -1021,6 +1672,9 @@ export class Chat {
             ...(mention ? { mentionText: mention.text } : {})
           });
         }
+        if (prompt.text) this.drafts.set(fork.id, prompt.text);
+        else this.drafts.delete(fork.id);
+        void this.persistConversationNow();
         this.post({ type: "draft", sessionID: fork.id, text: prompt.text });
       }
     } finally {
@@ -1033,8 +1687,26 @@ export class Chat {
     const choice = await vscode.window.showInformationMessage(vscode.l10n.t('"{0}" was archived.', title), undo);
     if (choice !== undo || this.disposed) return;
     await this.getClient().archiveSession(sessionID, false);
-    await this.listSessions();
+    this.archivedSessionIDs.delete(sessionID);
+    this.post({ type: "archivedChanged", sessionID, archived: false });
+    await this.listSessions(this.sessionQuery);
     if (this.sessions.has(sessionID)) await this.select(sessionID);
+  }
+
+  private async unarchiveSession(sessionID: string): Promise<void> {
+    if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before changing a conversation."));
+    if (this.changingSession) throw new Error(vscode.l10n.t("Another conversation action is in progress."));
+    if (!this.sessions.has(sessionID)) throw new Error(vscode.l10n.t("Unknown conversation in this folder."));
+    const client = this.getClient();
+    this.changingSession = true;
+    try {
+      await client.archiveSession(sessionID, false);
+      this.archivedSessionIDs.delete(sessionID);
+      this.post({ type: "archivedChanged", sessionID, archived: false });
+      await this.listSessions(this.sessionQuery);
+    } finally {
+      this.changingSession = false;
+    }
   }
 
   private async notifyCompletion(sessionID: string, failed: boolean): Promise<void> {
@@ -1063,11 +1735,22 @@ export class Chat {
       }
     } else if (message.type === "new") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before starting an OpenCode conversation."));
+      if (this.draftTimer !== undefined || this.draftsDirty) await this.flushDrafts();
       const session = await this.getClient().createSession(this.selectedModel, this.agentsSupported ? this.selectedAgent : undefined);
       await this.listSessions();
-      await this.select(session.id);
+      await this.select(session.id, !this.sessionID);
     } else if (message.type === "select") {
       await this.select(message.sessionID);
+    } else if (message.type === "saveDraft") {
+      const target = message.sessionID ?? (this.sessionID ?? "");
+      if (target.length <= 512 && (target === "" || this.sessions.has(target)) && message.text.length <= 1_000_000) {
+        const previous = this.drafts.get(target) ?? "";
+        if (message.text !== previous) {
+          if (message.text) this.drafts.set(target, message.text);
+          else this.drafts.delete(target);
+          this.scheduleConversationPersist();
+        }
+      }
     } else if (message.type === "attachActive") {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
@@ -1141,6 +1824,7 @@ export class Chat {
     } else if (message.type === "removeAttachment") {
       if (!this.attachments.delete(message.id)) throw new Error(vscode.l10n.t("This context item is no longer available."));
       this.post({ type: "attachmentRemoved", id: message.id });
+      this.syncCurrentAttachments();
     } else if (message.type === "terminalOutput") {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before attaching context."));
@@ -1181,14 +1865,23 @@ export class Chat {
     } else if (message.type === "openReviewFile") {
       await this.openReview(message.sessionID, message.path);
     } else if (message.type === "responseChanges" || message.type === "openChange") {
-      const snapshot = message.sessionID === this.sessionID ? this.snapshots.get(message.messageID) : undefined;
-      if (!snapshot) throw new Error(vscode.l10n.t("Changes for this response are no longer available."));
-      const changes = await conversationChanges([snapshot], (from, to) => this.loadDiff(message.sessionID, from, to));
-      if (this.disposed || message.sessionID !== this.sessionID || this.snapshots.get(message.messageID) !== snapshot) return;
+      const sessionID = message.sessionID;
+      const snapshot = sessionID === this.sessionID ? this.snapshots.get(message.messageID) : undefined;
+      const revision = this.ignoredRevision;
+      const ignored = sessionID === this.sessionID ? this.ignoredResponseChanges(sessionID, message.messageID) : undefined;
+      if (!snapshot && !ignored?.size) throw new Error(vscode.l10n.t("Changes for this response are no longer available."));
+      const changes = snapshot
+        ? await conversationChanges([snapshot], (from, to) => this.loadDiff(sessionID, from, to))
+        : new Map<string, FileChange>();
+      if (this.disposed || sessionID !== this.sessionID ||
+          this.snapshots.get(message.messageID) !== snapshot || revision !== this.ignoredRevision) return;
+      for (const [path, file] of ignored ?? []) {
+        if (!changes.has(path)) changes.set(path, file);
+      }
       if (message.type === "responseChanges") {
-        this.post({ type: "responseChanges", sessionID: message.sessionID, messageID: message.messageID,
+        this.post({ type: "responseChanges", sessionID, messageID: message.messageID,
           files: [...changes.values()].map(file => ({ path: file.file, additions: file.additions, deletions: file.deletions,
-            textDiff: typeof file.diff !== "string" })) });
+            textDiff: typeof file.diff !== "string", ...(file.ignored ? { ignored: true } : {}) })) });
       } else {
         const file = changes.get(message.path);
         if (!file) throw new Error(vscode.l10n.t("This file is not part of the response's changes."));
@@ -1222,7 +1915,7 @@ export class Chat {
         }
         await this.getClient().removeSession(sessionID);
         await this.reviewStorage.update(reviewStateKey(this.directory, sessionID), undefined);
-        this.forgetSession(sessionID);
+        await this.forgetSession(sessionID);
         await this.listSessions();
       } finally {
         this.post({ type: "deleteFinished" });
@@ -1236,6 +1929,17 @@ export class Chat {
       } finally {
         this.post({ type: "sessionActionFinished" });
       }
+    } else if (message.type === "unarchive") {
+      try {
+        await this.unarchiveSession(message.sessionID);
+      } finally {
+        this.post({ type: "sessionActionFinished" });
+      }
+    } else if (message.type === "archivedSessions") {
+      this.historyArchived = message.archived === true;
+      await this.listSessions(this.sessionQuery);
+    } else if (message.type === "loadMoreSessions") {
+      await this.loadMoreSessions();
     } else if (message.type === "copy") {
       await vscode.env.clipboard.writeText(message.text);
       this.post({ type: "copied" });
@@ -1261,6 +1965,7 @@ export class Chat {
       const text = message.type === "retry" ? prompt?.text : message.text.trim();
       if (!text) throw new Error(vscode.l10n.t("The message is empty."));
       if (this.sending) throw new Error(vscode.l10n.t("A response is already running."));
+      if (message.type === "send" && (this.draftTimer !== undefined || this.draftsDirty)) await this.flushDrafts();
       const requestedAttachments: (PromptFile | undefined)[] = message.type === "retry"
         ? [...(prompt?.files ?? [])]
         : message.attachmentIDs.map(id => this.attachments.get(id)?.file);
@@ -1302,21 +2007,66 @@ export class Chat {
           this.executions.delete(sessionID);
           this.postExecution(sessionID);
         }
-        const command = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(text);
-        if (command) {
-          const argumentsText = command[2] ?? "";
-          const commandFiles = files.map(file => {
-            if (!file.mention) return file;
-            const { mention, ...rest } = file;
-            const start = argumentsText.indexOf(mention.text);
-            return start < 0 ? rest : { ...rest, mention: { ...mention, start, end: start + mention.text.length } };
+        let directPending: IgnoredPending | undefined;
+        let resultID: string | undefined;
+        if (!delivery) {
+          await this.finishPendingIgnored(sessionID);
+          const previousPromptID = this.lastPrompt?.sessionID === sessionID && this.lastPrompt.id
+            ? this.lastPrompt.id : undefined;
+          directPending = await this.trackIgnoredStart(sessionID, async () => {
+            if (this.disposed || this.ignoredPending.has(sessionID)) return undefined;
+            if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return undefined;
+            const baseline = await snapshotIgnoredFiles(this.directory);
+            if (!baseline || this.disposed || this.ignoredPending.has(sessionID)) return undefined;
+            if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return undefined;
+            const pending: IgnoredPending = {
+              baseline, source: "direct", ...(previousPromptID ? { previousPromptID } : {}), ended: false
+            };
+            this.ignoredPending.set(sessionID, pending);
+            return pending;
           });
-          await this.getClient().command(sessionID, command[1]!, argumentsText, commandFiles, delivery);
-        } else await this.getClient().prompt(sessionID, text, files, delivery);
-        if (!delivery) this.lastPrompt = { sessionID, id: "", text, ...(files.length ? { files } : {}) };
-        if (message.type === "send" && message.attachmentIDs.length) {
-          for (const id of message.attachmentIDs) this.attachments.delete(id);
-          this.post({ type: "attachmentsCleared" });
+        }
+        try {
+          const command = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(text);
+          if (command) {
+            const argumentsText = command[2] ?? "";
+            const commandFiles = files.map(file => {
+              if (!file.mention) return file;
+              const { mention, ...rest } = file;
+              const start = argumentsText.indexOf(mention.text);
+              return start < 0 ? rest : { ...rest, mention: { ...mention, start, end: start + mention.text.length } };
+            });
+            await this.getClient().command(sessionID, command[1]!, argumentsText, commandFiles, delivery);
+          } else {
+            const result: unknown = await this.getClient().prompt(sessionID, text, files, delivery);
+            if (result && typeof result === "object" && "id" in result &&
+                typeof result.id === "string" && result.id) {
+              resultID = result.id;
+            }
+          }
+          if (!delivery) {
+            if (directPending && resultID) directPending.promptID = resultID;
+            this.lastPrompt = { sessionID, id: resultID ?? "", text, ...(files.length ? { files } : {}) };
+          }
+          if (message.type === "send") {
+            let draftStateChanged = false;
+            if (message.attachmentIDs.length) {
+              for (const id of message.attachmentIDs) this.attachments.delete(id);
+              this.post({ type: "attachmentsCleared" });
+              if (this.attachments.size) this.conversationAttachments.set(sessionID, new Map(this.attachments));
+              else this.conversationAttachments.delete(sessionID);
+              draftStateChanged = true;
+            }
+            const draft = this.drafts.get(sessionID);
+            if (draft !== undefined && draft.trim() === text) {
+              this.drafts.delete(sessionID);
+              draftStateChanged = true;
+            }
+            if (draftStateChanged) await this.persistConversationNow();
+          }
+        } catch (error) {
+          if (directPending && this.ignoredPending.get(sessionID) === directPending) this.ignoredPending.delete(sessionID);
+          throw error;
         }
       } finally {
         this.sending = false;
@@ -1347,6 +2097,7 @@ export class Chat {
         if (isRunning(current) && current?.started === previous?.started && this.sessions.has(sessionID)) {
           this.setExecution(sessionID, { state: "interrupted", started: current?.started, ended: Date.now() });
         }
+        await this.endIgnoredTurn(sessionID);
         if (sessionID === this.sessionID) await this.refreshMessages(sessionID);
       } catch (error) {
         if (sessionID === this.sessionID) await this.refreshSession(sessionID).catch(refreshError => this.error(refreshError));
@@ -1369,8 +2120,37 @@ export class Chat {
     } else if (message.type === "permission") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before responding to a permission request."));
       const sessionID = this.sessionID;
-      if (!sessionID) throw new Error(vscode.l10n.t("No conversation selected."));
-      await this.getClient().replyPermission(sessionID, message.requestID, message.decision);
+      if (!sessionID || !this.sessions.has(sessionID)) throw new Error(vscode.l10n.t("No conversation selected."));
+      if (message.sessionID !== undefined && message.sessionID !== sessionID) {
+        throw new Error(vscode.l10n.t("The conversation changed. Respond to the permission request again."));
+      }
+      if (message.decision === "always") {
+        if (message.scope !== "session" && message.scope !== "workspace") {
+          throw new Error(vscode.l10n.t("Choose a session or workspace scope before always allowing this action."));
+        }
+      } else if (message.scope !== undefined) {
+        throw new Error(vscode.l10n.t("A permission scope is only valid when always allowing an action."));
+      }
+      const request = this.permissionsBySession.get(sessionID)?.find(item => item.id === message.requestID);
+      if (!request) throw new Error(vscode.l10n.t("This permission request is no longer available."));
+      const client = this.getClient();
+      try {
+        if (message.decision === "always" && message.scope === "session") {
+          await client.saveSessionPermission(sessionID, request);
+          await client.replyPermission(sessionID, message.requestID, "once");
+        } else if (message.decision === "always") {
+          await client.replyPermission(sessionID, message.requestID, "always");
+        } else {
+          await client.replyPermission(sessionID, message.requestID, message.decision);
+        }
+      } catch (error) {
+        if (isMissingApi(error)) {
+          throw new Error(vscode.l10n.t(message.decision === "always" && message.scope === "session"
+            ? "Saving session permissions is not supported by this OpenCode service."
+            : "Permission replies are not supported by this OpenCode service."), { cause: error });
+        }
+        throw error;
+      }
       await this.refreshPermissions(sessionID);
     } else if (message.type === "formReply" || message.type === "formCancel") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before responding to an agent question."));
@@ -1466,9 +2246,21 @@ export class Chat {
       } else {
         const eventSessionID = "sessionID" in event.data ? event.data.sessionID
           : event.type === "form.created" ? event.data.form.sessionID : undefined;
+        const archiveEvent = event.type === "session.archived" || event.type === "session.unarchived";
         if (typeof eventSessionID !== "string" ||
-            (!this.sessions.has(eventSessionID) && eventSessionID !== this.sessionID)) continue;
+            (!this.sessions.has(eventSessionID) && eventSessionID !== this.sessionID &&
+              !(archiveEvent && this.archivedSessionIDs.has(eventSessionID)))) continue;
         const sessionID = eventSessionID;
+        if (event.type === "session.archived" || event.type === "session.unarchived") {
+          const archived = event.type === "session.archived";
+          if (this.archivedSessionIDs.has(sessionID) !== archived) {
+            if (archived) this.archivedSessionIDs.add(sessionID);
+            else this.archivedSessionIDs.delete(sessionID);
+            this.post({ type: "archivedChanged", sessionID, archived });
+            void this.listSessions(this.sessionQuery).catch(error => this.error(error));
+          }
+          continue;
+        }
         const previous = this.executions.get(sessionID);
         const started = (isRunning(previous) ? previous?.started : undefined) ?? event.created ?? Date.now();
         const activity = activityUpdate(event);
@@ -1501,6 +2293,16 @@ export class Chat {
                     (event.type === "session.status" && event.data.status.type === "idle")) && isRunning(previous)) {
           this.setExecution(sessionID, { state: "finished", started: previous?.started, ended: event.created ?? Date.now() });
         }
+        const idle = event.type === "session.idle" ||
+          (event.type === "session.status" && event.data.status.type === "idle");
+        if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" ||
+            event.type === "session.execution.failed" || idle) {
+          void this.endIgnoredTurn(sessionID).catch(error => this.error(error));
+        }
+        if (event.type === "session.inbox.delivered" && typeof event.data.inboxID === "string" &&
+            !isRunning(this.executions.get(sessionID))) {
+          this.startInboxIgnoredTurn(sessionID, event.data.inboxID);
+        }
         if (event.type === "session.agent.selected") this.sessionAgents.set(sessionID, event.data.agent);
         if (event.type === "session.usage.updated") {
           this.usage.set(sessionID, usageTotals(event.data));
@@ -1517,6 +2319,11 @@ export class Chat {
           if (event.type === "session.compaction.ended" && sessionID === this.sessionID) {
             void this.refreshMessages(sessionID).catch(error => this.error(error));
           }
+        }
+        if (event.type === "permission.asked" || event.type === "permission.replied") {
+          void this.refreshPermissions(sessionID).catch(error => this.error(error));
+        } else if (event.type === "form.created" || event.type === "form.replied" || event.type === "form.cancelled") {
+          void this.refreshForms(sessionID).catch(error => this.error(error));
         }
         if (sessionID !== this.sessionID) continue;
         if (event.type === "session.inbox.enqueued" || event.type === "session.inbox.delivered" ||
@@ -1535,10 +2342,6 @@ export class Chat {
                    event.type === "session.execution.failed" || event.type === "session.inbox.delivered" || event.type === "session.idle" ||
                    (event.type === "session.status" && event.data.status.type === "idle")) {
           void this.refreshMessages(sessionID).catch(error => this.error(error));
-        } else if (event.type === "permission.asked" || event.type === "permission.replied") {
-          void this.refreshPermissions(sessionID).catch(error => this.error(error));
-        } else if (event.type === "form.created" || event.type === "form.replied" || event.type === "form.cancelled") {
-          void this.refreshForms(sessionID).catch(error => this.error(error));
         }
       }
     }

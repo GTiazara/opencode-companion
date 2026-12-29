@@ -153,6 +153,94 @@ test("when the multi-file command fails, all complete diffs open in separate tab
   ]);
 });
 
+test("content-based changes split lines, build reviewable blocks and revert safely", () => {
+  const { changeFromContents, prepareRevert, splitContentLines } = loadCodeChanges();
+  assert.deepEqual(splitContentLines(""), []);
+  assert.deepEqual(splitContentLines("a\nb"), ["a\n", "b"]);
+  assert.deepEqual(splitContentLines("a\r\nb\r\n"), ["a\r\n", "b\r\n"]);
+
+  const modified = changeFromContents("notes.log", "modified", "one\r\ntwo\r\n", "one\r\nchanged\r\n", { ignored: true });
+  assert.equal(modified.ignored, true);
+  assert.equal(modified.status, "modified");
+  assert.equal(modified.additions, 1);
+  assert.equal(modified.deletions, 1);
+  assert.equal(modified.diff.blocks.length, 1);
+  assert.deepEqual(modified.diff.before, ["one\r\n", "two\r\n"]);
+  assert.deepEqual(modified.diff.after, ["one\r\n", "changed\r\n"]);
+  const current = "one\r\nchanged\r\n";
+  const plan = prepareRevert(current, modified.diff, "\r\n");
+  assert.ok(plan);
+  assert.equal(current.slice(0, plan.start) + plan.text + current.slice(plan.end), "one\r\ntwo\r\n");
+  assert.equal(prepareRevert("one\r\nuser\r\n", modified.diff, "\r\n"), undefined);
+
+  const same = changeFromContents("notes.log", "modified", "one\r\ntwo\r\n", "one\r\nchanged\r\n", { ignored: true });
+  assert.equal(same.id, modified.id);
+  assert.deepEqual(same.diff.blocks, modified.diff.blocks);
+  assert.notEqual(changeFromContents("other.log", "modified", "one\r\ntwo\r\n", "one\r\nchanged\r\n").id, modified.id);
+  assert.notEqual(changeFromContents("notes.log", "modified", "one\n", "two\n").id, modified.id);
+
+  const added = changeFromContents("new.log", "added", undefined, "first\nsecond");
+  assert.equal(added.additions, 2);
+  assert.equal(added.deletions, 0);
+  assert.deepEqual(added.diff.before, []);
+  assert.deepEqual(added.diff.after, ["first\n", "second"]);
+  const addedPlan = prepareRevert("first\nsecond", added.diff, "\n");
+  assert.ok(addedPlan);
+  assert.equal("first\nsecond".slice(0, addedPlan.start) + addedPlan.text + "first\nsecond".slice(addedPlan.end), "");
+
+  const deleted = changeFromContents("old.log", "deleted", "old\n", undefined);
+  assert.equal(deleted.additions, 0);
+  assert.equal(deleted.deletions, 1);
+  assert.deepEqual(deleted.diff.after, []);
+  const deletedPlan = prepareRevert("", deleted.diff, "\n");
+  assert.ok(deletedPlan);
+  assert.equal("".slice(0, deletedPlan.start) + deletedPlan.text + "".slice(deletedPlan.end), "old\n");
+
+  const multi = changeFromContents("multi.txt", "modified", "a\nx\nb\ny\nc\n", "a\nX\nb\nY\nc\n");
+  assert.equal(multi.diff.blocks.length, 2);
+  assert.equal(multi.additions, 2);
+  assert.equal(multi.deletions, 2);
+  const multiCurrent = "a\nX\nb\nY\nc\n";
+  const blockPlan = prepareRevert(multiCurrent, multi.diff, "\n", multi.diff.blocks[0]);
+  assert.ok(blockPlan);
+  assert.equal(multiCurrent.slice(0, blockPlan.start) + blockPlan.text + multiCurrent.slice(blockPlan.end), "a\nx\nb\nY\nc\n");
+});
+
+test("very large content rewrites fall back to one central block that can still be reverted", () => {
+  const { changeFromContents, prepareRevert } = loadCodeChanges();
+  const before = Array.from({ length: 600 }, (_, index) => `old ${index}\n`).join("");
+  const after = Array.from({ length: 600 }, (_, index) => `new ${index}\n`).join("");
+  const large = changeFromContents("large.txt", "modified", before, after);
+  assert.equal(large.diff.blocks.length, 1);
+  assert.equal(large.additions, 600);
+  assert.equal(large.deletions, 600);
+  const plan = prepareRevert(after, large.diff, "\n");
+  assert.ok(plan);
+  assert.equal(after.slice(0, plan.start) + plan.text + after.slice(plan.end), before);
+});
+
+test("maps each prompt to its last completed response and finds the following prompt", () => {
+  const { responseIDsByPrompt, nextPromptID } = loadCodeChanges();
+  const messages = [
+    { type: "user", id: "u1" },
+    { type: "assistant", id: "a1", time: { completed: 1 } },
+    { type: "assistant", id: "a2", time: { completed: 2 } },
+    { type: "user", id: "u2" },
+    { type: "assistant", id: "pending", time: {} },
+    { type: "idle" },
+    { type: "user", id: "u3" },
+    { type: "assistant", id: "a3", time: {} },
+    { type: "assistant", id: "a4", time: { completed: 3 } }
+  ];
+  assert.deepEqual([...responseIDsByPrompt(messages)], [["u1", "a2"], ["u3", "a4"]]);
+  assert.equal(nextPromptID(messages, undefined), undefined);
+  assert.equal(nextPromptID([{ type: "user", id: "only" }], undefined), "only");
+  assert.equal(nextPromptID(messages, "u1"), "u2");
+  assert.equal(nextPromptID(messages, "u2"), "u3");
+  assert.equal(nextPromptID(messages, "u3"), undefined);
+  assert.equal(nextPromptID(messages, "unknown"), undefined);
+});
+
 test("session diffs request the full file context", async () => {
   const { OpenCodeGateway } = require("../dist/openCodeGateway.js");
   let request;

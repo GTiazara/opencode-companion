@@ -65,6 +65,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     openFileDiff: vscode.l10n.t("Open file diff"),
     incompleteDiff: vscode.l10n.t("The full diff is unavailable."),
     noTextDiff: vscode.l10n.t("No text diff is available."),
+    ignoredByGit: vscode.l10n.t("Ignored by Git"),
     blockSummary: vscode.l10n.t("Line {0} (+{1} / −{2})", "{0}", "{1}", "{2}"),
     keep: vscode.l10n.t("Keep"),
     reviewed: vscode.l10n.t("Reviewed"),
@@ -82,9 +83,15 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     restoreChanges: vscode.l10n.t("Restore last turn's changes"),
     deleteConversation: vscode.l10n.t("Delete selected conversation"),
     deleteFromHistory: vscode.l10n.t("Delete conversation: {0}", "{0}"),
+    unarchiveFromHistory: vscode.l10n.t("Unarchive conversation: {0}", "{0}"),
+    archived: vscode.l10n.t("Archived"),
+    showArchived: vscode.l10n.t("Show archived conversations"),
+    showRecent: vscode.l10n.t("Show recent conversations"),
+    loadMoreSessions: vscode.l10n.t("Load more conversations"),
     history: vscode.l10n.t("Conversation history"),
     historyLimit: vscode.l10n.t("The 100 most recent conversations are shown."),
     emptyHistory: vscode.l10n.t("No conversations yet."),
+    attentionRequired: vscode.l10n.t("Action required"),
     more: vscode.l10n.t("More conversation actions"),
     rename: vscode.l10n.t("Rename conversation"),
     renamePrompt: vscode.l10n.t("Enter a new conversation title."),
@@ -95,6 +102,7 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     compact: vscode.l10n.t("Compact conversation"),
     exportMarkdown: vscode.l10n.t("Export as Markdown"),
     archive: vscode.l10n.t("Archive conversation"),
+    unarchive: vscode.l10n.t("Unarchive conversation"),
     editMessage: vscode.l10n.t("Edit"),
     editMessageDetail: vscode.l10n.t("Edit and resend in a fork of this conversation"),
     usageTokens: vscode.l10n.t("{0} tokens", "{0}"),
@@ -170,6 +178,8 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     you: vscode.l10n.t("You"),
     permissionRequested: vscode.l10n.t("Permission requested: {0}", "{0}"),
     allowOnce: vscode.l10n.t("Allow once"),
+    alwaysAllowSession: vscode.l10n.t("Always allow in this session"),
+    alwaysAllowWorkspace: vscode.l10n.t("Always allow in this workspace"),
     reject: vscode.l10n.t("Reject")
   };
   const translations = JSON.stringify(text).replace(/</g, "\\u003c");
@@ -185,8 +195,10 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></summary>
     <div class="popover-menu history-list" role="group" aria-label="${escapeHtml(text.conversationHistory)}">
     <input id="history-search" class="history-search" type="search" aria-label="${escapeHtml(text.searchHistory)}" placeholder="${escapeHtml(text.searchHistory)}">
+    <button id="history-archived-toggle" class="menu-item history-toggle" type="button" aria-pressed="false">${escapeHtml(text.showArchived)}</button>
     <div id="history-list">
-    <div id="history-note" class="history-note" hidden>${escapeHtml(text.historyLimit)}</div></div></div></details>
+    <div id="history-note" class="history-note" hidden>${escapeHtml(text.historyLimit)}</div></div>
+    <button id="history-more" class="menu-item history-more" type="button" hidden>${escapeHtml(text.loadMoreSessions)}</button></div></details>
     <template id="history-delete-icon">
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></template>
     <button id="new" class="icon-button" title="${escapeHtml(text.newConversation)}" aria-label="${escapeHtml(text.newConversation)}">+</button>

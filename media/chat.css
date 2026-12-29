@@ -80,7 +80,7 @@ header { flex-shrink: 0; }
   box-shadow: 0 4px 12px var(--vscode-widget-shadow);
 }
 .history-list { max-height: 260px; overflow-y: auto; }
-#review-menu { position: static; }
+#history-menu, #review-menu { position: static; }
 .review-list { width: 100%; min-width: 0; max-width: 440px; max-height: min(65vh, 540px); overflow-y: auto; }
 .review-folder > summary { padding: 5px 8px; cursor: pointer; overflow-wrap: anywhere; }
 .review-children { padding-left: 12px; }
@@ -89,6 +89,21 @@ header { flex-shrink: 0; }
 .review-file small { display: block; padding: 0 9px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
 .review-file .transcript-button { margin: 4px 0 2px 8px; max-width: calc(100% - 8px); overflow-wrap: anywhere; }
 .review-block { margin: 4px 0 0 12px; border-left: 1px solid var(--vscode-panel-border); }
+.ignored-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--vscode-descriptionForeground, currentColor);
+  border-radius: 999px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.78em;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.quick-review-file-main .ignored-badge { margin-left: 0; }
 .quick-review {
   flex-shrink: 0;
   border: 1px solid var(--vscode-panel-border, var(--vscode-input-border, transparent));
@@ -237,6 +252,28 @@ div.quick-review-file-main { opacity: 0.7; }
 .usage-line { margin-top: 2px; color: var(--vscode-descriptionForeground); font-size: 0.85em; overflow-wrap: anywhere; }
 .history-row { display: flex; align-items: center; gap: 4px; }
 .history-row .menu-item { min-width: 0; }
+.history-attention {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  font-size: 0.78em;
+  white-space: nowrap;
+}
+.history-archived {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  font-size: 0.78em;
+  white-space: nowrap;
+}
+.history-restore { flex: 0 0 26px; height: 26px; }
+.history-restore:hover:not(:disabled) { background: var(--vscode-toolbar-hoverBackground); }
+.history-toggle { margin-bottom: 4px; font-size: 0.9em; color: var(--vscode-descriptionForeground); }
+.history-more { margin-top: 4px; font-size: 0.9em; }
 .history-delete { flex: 0 0 26px; height: 26px; }
 .history-delete:hover:not(:disabled) { color: var(--vscode-errorForeground); }
 .menu-item {

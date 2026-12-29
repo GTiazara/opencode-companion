@@ -1,4 +1,4 @@
-import type { OpenCodeClient, ModelRef, SessionPromptInput } from "@opencode/client";
+import type { OpenCodeClient, ModelRef, PermissionRequest, SessionPromptInput } from "@opencode/client";
 import type { Endpoint } from "@opencode/client/service";
 import { readFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
@@ -34,6 +34,13 @@ export function isMissingApi(error: unknown, ...otherStatuses: number[]): boolea
       (error.cause.status === 404 || otherStatuses.includes(error.cause.status))) return true;
   // Plain-text 404 responses from older services have no JSON status in the SDK error.
   return otherStatuses.length === 0 && "reason" in error && error.reason === "UnsupportedContentType";
+}
+
+function missingPermissionApi(message: string): Error {
+  const error = new Error(message);
+  error.name = "ClientError";
+  (error as Error & { cause?: unknown }).cause = { status: 404 };
+  return error;
 }
 
 function isLegacyServiceRegistration(value: unknown): value is LegacyServiceRegistration {
@@ -101,9 +108,10 @@ export class OpenCodeGateway {
     }), directory);
   }
 
-  listSessions(search?: string) {
+  listSessions(search?: string, cursor?: string, archived = false) {
     return this.sdk.session.list({
-      directory: this.directory, parentID: null, archived: false, limit: 100, order: "desc", ...(search ? { search } : {})
+      directory: this.directory, parentID: null, archived, limit: 100, order: "desc",
+      ...(search ? { search } : {}), ...(cursor ? { cursor } : {})
     });
   }
 
@@ -185,8 +193,26 @@ export class OpenCodeGateway {
   interrupt(sessionID: string) { return this.sdk.session.interrupt({ sessionID }); }
   switchModel(sessionID: string, model: ModelRef) { return this.sdk.session.switchModel({ sessionID, model }); }
   listPermissions(sessionID: string) { return this.sdk.permission.list({ sessionID }); }
-  replyPermission(sessionID: string, requestID: string, decision: "once" | "reject") {
+  replyPermission(sessionID: string, requestID: string, decision: "once" | "always" | "reject") {
+    if (typeof this.sdk.permission?.reply !== "function") {
+      throw missingPermissionApi("Permission replies are not supported by this OpenCode service.");
+    }
     return this.sdk.permission.reply({ sessionID, requestID, decision });
+  }
+  async saveSessionPermission(sessionID: string, request: PermissionRequest) {
+    const get = this.sdk.session?.get;
+    const update = this.sdk.session?.update;
+    if (typeof get !== "function" || typeof update !== "function" || typeof this.sdk.permission?.reply !== "function") {
+      throw missingPermissionApi("Session permissions are not supported by this OpenCode service.");
+    }
+    const session = await get({ sessionID });
+    const resources = request.save ?? request.resources;
+    const existing = session?.permissions ?? [];
+    const permissions = [
+      ...existing.filter(rule => !(rule.action === request.action && resources.includes(rule.resource))),
+      ...resources.map(resource => ({ action: request.action, resource, effect: "allow" as const }))
+    ];
+    await update({ sessionID, permissions });
   }
   listForms(sessionID: string) {
     const form = this.sdk.session.form;
