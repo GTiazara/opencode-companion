@@ -59,7 +59,9 @@
     permission: { requestID: string, decision: oneOf("once", "always", "reject"),
       scope: optional(oneOf("session", "workspace")), sessionID: optional(string) },
     formReply: { ...session, formID: string, answer: formAnswer },
-    formCancel: { ...session, formID: string }
+    formCancel: { ...session, formID: string },
+    service: { action: oneOf("start", "stop") },
+    serviceHelp: { action: oneOf("install", "diagnostics") }
   };
   const outgoing = {
     status: { message: string }, error: { message: string },
@@ -72,8 +74,12 @@
       context: optional(count), contextLimit: optional(count), compacting: boolean },
     draft: { ...session, ...text, attachments: optional(array(shape({ id: string, label: string }))) },
     agents: { agents: array(shape({ name: string, label: string, description: optional(string) })) },
-    models: { models: array(shape({ id: string, key: string, providerID: string, name: string })) },
+    models: { models: array(shape({ id: string, key: string, providerID: string, name: string, variant: optional(string) })) },
     modelSelection: { key: string, label: string },
+    serviceState: { state: oneOf("connected", "starting", "stopping", "stopped", "error", "unmanaged"),
+      action: optional(oneOf("start", "stop")), error: optional(string), reason: optional(string),
+      help: optional(array(oneOf("install", "diagnostics"))) },
+    serviceNotice: { message: optional(string) },
     agentSelection: { name: string, label: string },
     fileSuggestions: { query: string, paths: array(string) },
     commandSuggestions: { query: string, commands: array(shape({ name: string, description: optional(string) })) },

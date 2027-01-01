@@ -13,7 +13,7 @@ test("the VSIX includes runtime files and licenses, not project development file
   for (const required of [
     "package.json", "package.nls.json", "package.nls.fr.json", "l10n/bundle.l10n.fr.json",
     "README.md", "README.fr.md", "LICENSE", "THIRD_PARTY_NOTICES",
-    "dist/extension.js", "dist/chatController.js", "dist/chatWebview.js", "dist/openCodeGateway.js", "dist/serviceManager.js",
+    "dist/extension.js", "dist/chatController.js", "dist/chatWebview.js", "dist/openCodeGateway.js", "dist/serviceManager.js", "dist/serviceActions.js",
     "dist/workspaceContext.js", "dist/terminalOutput.js", "dist/codeChanges.js", "dist/ignoredChanges.js",
     "media/chat.js", "media/chatProtocol.js", "media/transcriptState.js", "media/chat.css", "media/icon.svg", "media/marketplace-icon.png",
     "node_modules/@opencode/client/dist/promise/index.js",
@@ -35,6 +35,7 @@ test("the VSIX includes runtime files and licenses, not project development file
 
 test("the extension overview icon is a packaged PNG of at least 128 pixels", () => {
   const manifest = require("../package.json");
+  assert.equal(manifest.capabilities?.virtualWorkspaces, true);
   assert.equal(manifest.icon, "media/marketplace-icon.png");
   const icon = fs.readFileSync(path.join(__dirname, "..", manifest.icon));
   assert.deepEqual(icon.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));

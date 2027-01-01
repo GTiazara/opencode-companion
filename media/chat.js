@@ -22,6 +22,12 @@
   const pendingFormIDs = new Set();
   let formRenderID = 0;
   const status = document.getElementById("status");
+  const serviceToggle = document.getElementById("service-toggle");
+  const serviceNotice = document.getElementById("service-notice");
+  const serviceError = document.getElementById("service-error");
+  const serviceErrorText = document.getElementById("service-error-text");
+  const serviceInstall = document.getElementById("service-install");
+  const serviceDiagnostics = document.getElementById("service-diagnostics");
   const historyNote = document.getElementById("history-note");
   const error = document.getElementById("error");
   const input = document.getElementById("input");
@@ -93,6 +99,12 @@
   let modelList = [];
   let selectedModel = "";
   let selectedModelLabel = "";
+  let serviceState = "stopped";
+  let serviceAction = "start";
+  let serviceReason = "";
+  let serviceFailure = "";
+  let serviceHelp = [];
+  let serviceNoticeText = "";
   let selectedAgent = "";
   let selectedAgentLabel = "";
   let modelsReady = false;
@@ -620,10 +632,32 @@
       models.add(new Option(text.unavailableModel.replace("{0}", () => selectedModelLabel), selectedModel));
     }
     for (const model of modelList) {
-      models.add(new Option(`${model.providerID} / ${model.name}`, model.key));
+      models.add(new Option(`${model.providerID} / ${model.name}${model.variant ? ` (${model.variant})` : ""}`, model.key));
     }
     models.value = selectedModel;
     syncControls();
+  }
+
+  function renderService() {
+    const busy = serviceState === "starting" || serviceState === "stopping";
+    const disabled = busy || serviceState === "unmanaged";
+    const label = serviceState === "starting" ? text.serviceStarting
+      : serviceState === "stopping" ? text.serviceStopping
+        : serviceState === "unmanaged" ? text.serviceUnmanaged
+          : serviceState === "connected" || serviceAction === "stop" ? text.serviceStop : text.serviceStart;
+    serviceToggle.setAttribute("data-state", serviceState);
+    serviceToggle.setAttribute("aria-label", label);
+    serviceToggle.setAttribute("title", label);
+    serviceToggle.setAttribute("aria-disabled", String(disabled));
+    serviceToggle.setAttribute("aria-busy", String(busy));
+    serviceToggle.disabled = disabled;
+    const notices = [serviceReason, serviceNoticeText].filter(Boolean);
+    serviceNotice.textContent = notices.join(" ");
+    serviceNotice.hidden = notices.length === 0;
+    serviceErrorText.textContent = serviceFailure;
+    serviceError.hidden = !serviceFailure;
+    serviceInstall.hidden = !serviceHelp.includes("install");
+    serviceDiagnostics.hidden = !serviceHelp.includes("diagnostics");
   }
 
   function chooseAgent(name) {
@@ -1598,6 +1632,16 @@
     syncControls();
     send({ type: "model", modelKey: models.value, sessionID: selected });
   });
+  serviceToggle.addEventListener("click", () => {
+    if (serviceToggle.disabled) return;
+    const action = serviceState === "connected" || serviceAction === "stop" ? "stop" : "start";
+    serviceState = action === "stop" ? "stopping" : "starting";
+    serviceAction = undefined;
+    renderService();
+    send({ type: "service", action });
+  });
+  serviceInstall.addEventListener("click", () => send({ type: "serviceHelp", action: "install" }));
+  serviceDiagnostics.addEventListener("click", () => send({ type: "serviceHelp", action: "diagnostics" }));
   function submitMessage(delivery) {
     if (input.value.trim() && !submit.disabled) {
       sending = true;
@@ -1645,6 +1689,16 @@
     if (message.type === "settings") {
       automaticReview = message.reviewBehavior !== "on-demand";
       if (automaticReview && selected && changeIDs.size && !reviewLoaded && !reviewLoading) requestReview(false);
+    } else if (message.type === "serviceState") {
+      serviceState = message.state;
+      serviceAction = message.action;
+      serviceReason = message.reason ?? "";
+      serviceFailure = message.error ?? "";
+      serviceHelp = message.help ?? [];
+      renderService();
+    } else if (message.type === "serviceNotice") {
+      serviceNoticeText = message.message ?? "";
+      renderService();
     } else if (message.type === "sessions") {
       if ((message.query ?? "") !== historyQuery) {
         // A plain refresh while filtering: rerun the active search instead of showing unfiltered results.
@@ -1983,6 +2037,7 @@
   syncHistoryMode();
   updateArchiveLabel();
   updateEmptyState();
+  renderService();
   syncControls();
   vscode.postMessage({ type: "ready", sessionID: vscode.getState()?.sessionID });
 }());

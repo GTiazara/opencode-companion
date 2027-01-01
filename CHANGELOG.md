@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0
+
+- Add a power button to the chat header to start and stop the managed local OpenCode service, with visible state, confirmation before stopping, localized errors with install guide and diagnostic actions, and shared logic with the Command Palette commands; custom endpoints stay read-only.
+- Probe optional OpenCode APIs on connection and warn when the running service version is untested (2.0.x to 2.3.x are tested) or optional features are unavailable, clearing the notice when resolved or stopped.
+- Support Remote-SSH, WSL, Dev Containers and virtual workspaces through folder URIs, `workspace.fs` for virtual review, undo and restore, URI-keyed workspace storage, and skipped ignored-file snapshots in virtual workspaces.
+- Support model variants in the model picker, session creation and switching, default and fallback models, and selected model events.
+
 ## 0.13.0
 
 - Review changes to files ignored by Git, with bounded in-memory snapshots, an **Ignored by Git** badge, diffs, and safe undo/restore.

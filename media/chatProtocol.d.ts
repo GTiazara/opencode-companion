@@ -68,7 +68,9 @@ export type Incoming =
   | { type: "permission"; requestID: string; decision: "once" | "always" | "reject";
       scope?: "session" | "workspace"; sessionID?: string }
   | ({ type: "formReply"; formID: string; answer: FormAnswer } & Session)
-  | ({ type: "formCancel"; formID: string } & Session);
+  | ({ type: "formCancel"; formID: string } & Session)
+  | { type: "service"; action: "start" | "stop" }
+  | { type: "serviceHelp"; action: "install" | "diagnostics" };
 
 export type Outgoing =
   | { type: "status" | "error"; message: string }
@@ -80,8 +82,11 @@ export type Outgoing =
   | ({ type: "usage"; tokens: number; cost: number; context?: number; contextLimit?: number; compacting: boolean } & Session)
   | ({ type: "draft"; text: string; attachments?: { id: string; label: string }[] } & Session)
   | { type: "agents"; agents: Agent[] }
-  | { type: "models"; models: { key: string; name: string; id: string; providerID: string }[] }
+  | { type: "models"; models: { key: string; name: string; id: string; providerID: string; variant?: string }[] }
   | { type: "modelSelection"; key: string; label: string }
+  | { type: "serviceState"; state: "connected" | "starting" | "stopping" | "stopped" | "error" | "unmanaged";
+      action?: "start" | "stop"; error?: string; reason?: string; help?: ("install" | "diagnostics")[] }
+  | { type: "serviceNotice"; message?: string }
   | { type: "agentSelection"; name: string; label: string }
   | { type: "fileSuggestions"; query: string; paths: string[] }
   | { type: "commandSuggestions"; query: string; commands: { name: string; description?: string }[] }

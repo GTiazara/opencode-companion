@@ -47,6 +47,25 @@ header { flex-shrink: 0; }
   font-size: 0.9em;
 }
 .status-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: currentColor; }
+.service-toggle { flex-shrink: 0; width: 22px; height: 22px; margin-left: 2px; font-size: 14px; }
+.service-toggle:hover:not(:disabled) { background: var(--vscode-toolbar-hoverBackground); }
+.service-toggle[data-state="connected"] { color: var(--vscode-testing-iconPassed, var(--vscode-gitDecoration-addedResourceForeground, #3fb950)); }
+.service-toggle[data-state="starting"], .service-toggle[data-state="stopping"] { color: var(--vscode-descriptionForeground); }
+.service-notice, .service-error {
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-input-border, transparent));
+  border-radius: 4px;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+.service-notice { color: var(--vscode-descriptionForeground); background: var(--vscode-textCodeBlock-background); }
+.service-error {
+  color: var(--vscode-errorForeground);
+  border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-panel-border, transparent));
+  background: var(--vscode-inputValidation-errorBackground, transparent);
+}
+.service-error-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .actions { gap: 2px; }
 .icon-button {
   display: grid;

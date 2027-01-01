@@ -6,6 +6,7 @@ import { ChangeDiff } from "./codeChanges.js";
 import { extensionUpdateAvailable } from "./extensionUpdate.js";
 import { registerExplorerDropView } from "./explorerDropView.js";
 import { formatDiagnostics, ServiceManager } from "./serviceManager.js";
+import { confirmServiceStop, type ServiceActions } from "./serviceActions.js";
 
 let activeServiceManager: ServiceManager | undefined;
 
@@ -20,7 +21,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
   constructor(
     private readonly extensionUri: vscode.Uri, private readonly diff: ChangeDiff, private readonly reviewStorage: vscode.Memento,
     private readonly workspaceStorage: vscode.Memento, private readonly checkForUpdate: () => void,
-    private readonly serviceManager: ServiceManager
+    private readonly serviceManager: ServiceManager, private readonly serviceActions: ServiceActions
   ) {
     this.folderListener = vscode.workspace.onDidChangeWorkspaceFolders(() => {
       if (this.view) this.rendering = this.render(this.view);
@@ -99,17 +100,22 @@ class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable 
       view.webview.html = renderChatNotice(view.webview, this.extensionUri, vscode.l10n.t("No folder selected. Run 'OpenCode Prompt GUI: Choose Folder' from the Command Palette to try again."));
       return;
     }
-    if (folder.uri.scheme !== "file") {
-      view.webview.html = renderChatNotice(view.webview, this.extensionUri, vscode.l10n.t("OpenCode Prompt GUI requires a local folder."));
-      return;
-    }
     const webview = view.webview;
-    this.chat = new Chat(webview, folder.uri.fsPath, this.diff, view, this.reviewStorage, this.workspaceStorage, this.serviceManager);
+    this.chat = new Chat(webview, folder.uri.fsPath, this.diff, view, this.reviewStorage, this.workspaceStorage,
+      this.serviceManager, folder.uri, this.serviceActions);
     webview.html = renderChatWebview(webview, this.extensionUri);
   }
 
   refreshChat(): void {
     this.chat?.refreshOnReveal();
+  }
+
+  serviceStarted(): void {
+    this.chat?.serviceStarted();
+  }
+
+  serviceStopped(): void {
+    this.chat?.serviceStopped();
   }
 
   applySettings(reconnect: boolean): void {
@@ -126,21 +132,6 @@ export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("OpenCode Prompt GUI");
   const serviceManager = new ServiceManager(sdkVersion, output);
   activeServiceManager = serviceManager;
-  let nextCheck = 0;
-  const provider = new ChatViewProvider(context.extensionUri, diff, context.globalState, context.workspaceState, () => {
-    if (!extension || context.extensionMode !== vscode.ExtensionMode.Production || Date.now() < nextCheck) return;
-    nextCheck = Date.now() + 60 * 60 * 1000;
-    void extensionUpdateAvailable(vscode.env.appName, extension.id, extension.packageJSON.version,
-      AbortSignal.any([abort.signal, AbortSignal.timeout(6000)]))
-      .then(available => {
-        if (!abort.signal.aborted) return vscode.commands.executeCommand("setContext", "opencodeCompanion.updateAvailable", available);
-      })
-      .catch(error => {
-        if (abort.signal.aborted) return;
-        nextCheck = Date.now() + 5 * 60 * 1000;
-        console.warn("OpenCode Prompt GUI: extension update check failed.", error);
-      });
-  }, serviceManager);
   const extensionVersion = String(extension?.packageJSON.version ?? "unknown");
 
   const showInstallGuide = async () => {
@@ -148,13 +139,6 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.l10n.t("Install the stable OpenCode CLI, then run 'opencode service start' or enable automatic startup in the extension settings."),
       vscode.l10n.t("Open installation guide"));
     if (choice) await vscode.env.openExternal(vscode.Uri.parse("https://opencode.ai/docs/#cli"));
-  };
-
-  const showAuthGuide = async () => {
-    const choice = await vscode.window.showInformationMessage(
-      vscode.l10n.t("Run 'opencode auth login' in a terminal, choose the provider, then retry your request."),
-      vscode.l10n.t("Open provider guide"));
-    if (choice) await vscode.env.openExternal(vscode.Uri.parse("https://opencode.ai/docs/providers/"));
   };
 
   const showDiagnostics = async () => {
@@ -171,10 +155,34 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  const serviceActions: ServiceActions = { install: showInstallGuide, diagnostics: showDiagnostics };
+  let nextCheck = 0;
+  const provider = new ChatViewProvider(context.extensionUri, diff, context.globalState, context.workspaceState, () => {
+    if (!extension || context.extensionMode !== vscode.ExtensionMode.Production || Date.now() < nextCheck) return;
+    nextCheck = Date.now() + 60 * 60 * 1000;
+    void extensionUpdateAvailable(vscode.env.appName, extension.id, extension.packageJSON.version,
+      AbortSignal.any([abort.signal, AbortSignal.timeout(6000)]))
+      .then(available => {
+        if (!abort.signal.aborted) return vscode.commands.executeCommand("setContext", "opencodeCompanion.updateAvailable", available);
+      })
+      .catch(error => {
+        if (abort.signal.aborted) return;
+        nextCheck = Date.now() + 5 * 60 * 1000;
+        console.warn("OpenCode Prompt GUI: extension update check failed.", error);
+      });
+  }, serviceManager, serviceActions);
+
+  const showAuthGuide = async () => {
+    const choice = await vscode.window.showInformationMessage(
+      vscode.l10n.t("Run 'opencode auth login' in a terminal, choose the provider, then retry your request."),
+      vscode.l10n.t("Open provider guide"));
+    if (choice) await vscode.env.openExternal(vscode.Uri.parse("https://opencode.ai/docs/providers/"));
+  };
+
   const startService = async () => {
     try {
       await serviceManager.start();
-      provider.refreshChat();
+      provider.serviceStarted();
       const details = await serviceManager.diagnose();
       void vscode.window.showInformationMessage(vscode.l10n.t("OpenCode service is ready at {0} (version {1}).",
         details.endpoint ?? vscode.l10n.t("unknown endpoint"), details.serviceVersion ?? vscode.l10n.t("unknown version")));
@@ -195,11 +203,12 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showInformationMessage(vscode.l10n.t("No compatible OpenCode service is running."));
       return;
     }
-    const label = vscode.l10n.t("Stop service");
-    if (await vscode.window.showWarningMessage(vscode.l10n.t("Stop the OpenCode service at {0}? This will interrupt active conversations.", details.endpoint ?? ""),
-      { modal: true }, label) !== label) return;
+    if (!await confirmServiceStop(details.endpoint ?? "")) return;
     try {
-      if (await serviceManager.stop()) void vscode.window.showInformationMessage(vscode.l10n.t("OpenCode service stopped."));
+      if (await serviceManager.stop()) {
+        provider.serviceStopped();
+        void vscode.window.showInformationMessage(vscode.l10n.t("OpenCode service stopped."));
+      }
     } catch (error) {
       void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
     }

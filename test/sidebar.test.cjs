@@ -26,6 +26,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
   const outputLogs = [];
   const clipboard = [];
   const openedUris = [];
+  const providers = new Map();
   const getConfiguration = section => ({
     get: (key, defaultValue = undefined) => {
       const qualified = `${section}.${key}`;
@@ -91,7 +92,16 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
       return localized.replace(/\{(\d+)\}/g, (match, index) => args[index] ?? match);
     } },
     Uri: {
-      joinPath: (...parts) => parts.join("/"),
+      joinPath: (...parts) => {
+        const base = parts[0];
+        if (!base || typeof base !== "object") return parts.join("/");
+        const joined = [base.path || base.fsPath || "", ...parts.slice(1)].join("/").replace(/\/+/g, "/");
+        const local = base.scheme === "file" || base.scheme === "vscode-remote";
+        return {
+          ...base, path: joined, fsPath: local ? joined : base.fsPath ?? "",
+          toString: () => `${base.scheme}://${base.authority ?? ""}${joined}`
+        };
+      },
       from: ({ scheme, path: fsPath = "", authority, query, fragment }) => ({
         scheme, fsPath, path: fsPath, authority, query, fragment,
         toString: () => `${scheme}:/${String(fsPath).replace(/^\/+/, "")}`
@@ -115,7 +125,10 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
       isTrusted: true,
       textDocuments: [],
       workspaceFolders: [{ uri: { scheme: "file", fsPath: workspacePath } }],
-      registerTextDocumentContentProvider: () => ({ dispose() {} }),
+      registerTextDocumentContentProvider: (scheme, provider) => {
+        providers.set(scheme, provider);
+        return { dispose() {} };
+      },
       fs: { stat: async () => ({ type: 1 }) },
       findFiles: async () => [],
       openTextDocument: async uri => {
@@ -215,7 +228,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
     }
   };
   const load = Module._load;
-  for (const file of ["extension", "chatController", "chatWebview", "codeChanges", "ignoredChanges", "explorerDropView", "workspaceContext", "terminalOutput", "serviceManager"]) {
+  for (const file of ["extension", "chatController", "chatWebview", "codeChanges", "ignoredChanges", "explorerDropView", "workspaceContext", "terminalOutput", "serviceManager", "serviceActions"]) {
     delete require.cache[require.resolve(`../dist/${file}.js`)];
   }
   Module._load = function (id, ...args) {
@@ -248,7 +261,7 @@ function setup(workspacePath = "/workspace", reviewStorageValues = new Map(), in
   return {
     provider, view, vscode, posted, command, commands, invoked, dialogs, translations, globalState, reviewStorageValues,
     workspaceState, workspaceStorageValues,
-    editorEdits, workspaceEdits, outputLogs, clipboard, openedUris,
+    editorEdits, workspaceEdits, outputLogs, clipboard, openedUris, providers,
     settings: { set: setSetting, fire: fireConfigurationChange },
     setChoice: value => { choice = value; },
     setInputValue: value => { inputValue = value; },
@@ -2172,6 +2185,83 @@ test("service start and stop commands handle failures, guidance, confirmation, a
   assert.ok(dialogs.some(args => args[0] === "OpenCode service stopped."));
 });
 
+test("palette and panel service actions share state and degrade cleanly without a CLI", async t => {
+  const { provider, posted, commands, dialogs, setChoice, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const serviceManager = chat.serviceManager;
+  const { connect } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  serviceManager.canManageLocalService = () => true;
+  serviceManager.phase = "stopped";
+  serviceManager.serviceVersion = undefined;
+  serviceManager.stateError = undefined;
+  const details = () => ({
+    cliVersion: serviceManager.phase === "error" ? "CLI not found" : "2.3.2",
+    sdkVersion: "2.3.2",
+    endpoint: serviceManager.phase === "connected" ? "http://127.0.0.1:4096" : undefined,
+    serviceVersion: serviceManager.phase === "connected" ? "2.3.2" : undefined,
+    connection: serviceManager.phase === "connected" ? "connected" : "not found",
+    eventStream: "not started",
+    capabilities: {}
+  });
+  serviceManager.diagnose = async () => details();
+  const start = async () => {
+    if (serviceManager.phase === "error" && serviceManager.stateError === "CLI not found") {
+      throw new Error("CLI not found");
+    }
+    serviceManager.phase = "connected";
+    serviceManager.serviceVersion = "2.3.2";
+    serviceManager.stateError = undefined;
+    return { url: "http://127.0.0.1:4096" };
+  };
+  const stop = async () => {
+    serviceManager.phase = "stopped";
+    serviceManager.serviceVersion = undefined;
+    serviceManager.stateError = undefined;
+    return true;
+  };
+  serviceManager.start = start;
+  serviceManager.stop = stop;
+
+  await chat.handle({ type: "ready" });
+  serviceManager.phase = "error";
+  serviceManager.stateError = "CLI not found";
+  setChoice(undefined);
+  dialogs.length = 0;
+  await commands.get("opencodeCompanion.startService")();
+  assert.ok(dialogs.some(args => args[0] === "Could not start the OpenCode service: CLI not found"));
+  await chat.handle({ type: "service", action: "start" });
+  const failed = posted.findLast(message => message.type === "serviceState");
+  assert.equal(failed.state, "error");
+  assert.equal(failed.error, "CLI not found");
+  assert.deepEqual(failed.help, ["install", "diagnostics"]);
+
+  serviceManager.phase = "stopped";
+  serviceManager.stateError = undefined;
+  const connections = connect.mock.callCount();
+  dialogs.length = 0;
+  await commands.get("opencodeCompanion.startService")();
+  await waitUntil(() => connect.mock.callCount() === connections + 1 && !chat.refreshing);
+  assert.deepEqual({ ...posted.findLast(message => message.type === "serviceState") },
+    { type: "serviceState", state: "connected", action: "stop" });
+  assert.equal(posted.findLast(message => message.type === "serviceNotice").message, undefined);
+
+  setChoice("Stop service");
+  dialogs.length = 0;
+  await commands.get("opencodeCompanion.stopService")();
+  assert.equal(chat.client, undefined);
+  assert.ok(posted.some(message => message.type === "status" && message.message === "OpenCode service stopped."));
+  assert.deepEqual({ ...posted.findLast(message => message.type === "serviceState") },
+    { type: "serviceState", state: "stopped", action: "start" });
+  assert.ok(dialogs.some(args => args[0] === "OpenCode service stopped."));
+
+  posted.length = 0;
+  await chat.handle({ type: "service", action: "start" });
+  await waitUntil(() => connect.mock.callCount() === connections + 2 && !chat.refreshing);
+  assert.deepEqual({ ...posted.findLast(message => message.type === "serviceState") },
+    { type: "serviceState", state: "connected", action: "stop" });
+});
+
 async function gitReviewWorkspace(t, ignoreLines = ["*.log", "*.bin"]) {
   const dir = await mkdtemp(path.join(tmpdir(), "opencode-review-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -2390,4 +2480,445 @@ test("terminal events finalize ignored changes and delivered inbox prompts start
   await chat.handle({ type: "loadReview", sessionID: session.id });
   const review = posted.findLast(message => message.type === "conversationChanges");
   assert.deepEqual(review.files.map(file => file.path), ["debug.log", "queued.log"]);
+});
+
+function virtualFolderUri(scheme, authority, folderPath, fsPath = folderPath) {
+  return {
+    scheme, authority, path: folderPath, fsPath,
+    toString: () => `${scheme}://${authority}${folderPath}`
+  };
+}
+
+test("remote and virtual workspace folders are accepted and persist storage by folder URI", async t => {
+  for (const [scheme, authority, folderPath, text] of [
+    ["vscode-remote", "ssh-remote+host", "/home/user/project", "remote draft"],
+    ["memfs", "", "/project", "virtual draft"]
+  ]) {
+    const { provider, vscode, workspaceStorageValues, dispose } = setup();
+    t.after(dispose);
+    const folder = virtualFolderUri(scheme, authority, folderPath);
+    vscode.workspace.workspaceFolders = [{ uri: folder }];
+    await provider.render(provider.view);
+    const chat = provider.chat;
+    assert.equal(chat.workspaceUri.scheme, scheme);
+    assert.equal(chat.workspaceUri.path, folderPath);
+    assert.equal(chat.directory, folderPath);
+    await chat.handle({ type: "saveDraft", sessionID: "", text });
+    await chat.flushDrafts();
+    const key = `conversation-drafts:${encodeURIComponent(folder.toString())}`;
+    assert.equal(workspaceStorageValues.get(key)?.drafts[""], text);
+  }
+});
+
+test("virtual workspaces support review undo, restore, dirty documents, and workspace storage", async t => {
+  const { provider, posted, vscode, workspaceStorageValues, setChoice, providers, dispose } = setup();
+  t.after(dispose);
+  assert.equal(typeof providers.get("opencode-diff")?.provideTextDocumentContent, "function");
+  const folder = virtualFolderUri("memfs", "", "/project");
+  vscode.workspace.workspaceFolders = [{ uri: folder }];
+  const memUri = pathValue => virtualFolderUri("memfs", "", pathValue);
+  const disk = new Map([
+    ["/project/src/mod.ts", "head\nnew\nkeep\n"],
+    ["/project/src/added.ts", "new file\n"]
+  ]);
+  const writes = [];
+  const deletes = [];
+  const missing = () => Object.assign(new Error("File not found"), { code: "FileNotFound" });
+  const offsetOf = (text, position) => {
+    let offset = 0;
+    for (let line = 0; line < position.line; line++) {
+      const newline = text.indexOf("\n", offset);
+      if (newline < 0) return text.length;
+      offset = newline + 1;
+    }
+    return Math.min(offset + position.character, text.length);
+  };
+  vscode.workspace.fs = {
+    stat: async uri => {
+      const content = disk.get(uri.path);
+      if (content === undefined) throw missing();
+      return { type: 1, size: Buffer.byteLength(content) };
+    },
+    readFile: async uri => {
+      const content = disk.get(uri.path);
+      if (content === undefined) throw missing();
+      return Buffer.from(content);
+    },
+    writeFile: async (uri, data) => {
+      const content = Buffer.from(data).toString("utf8");
+      writes.push({ path: uri.path, content });
+      disk.set(uri.path, content);
+    },
+    delete: async (uri, options) => {
+      deletes.push({ path: uri.path, options });
+      if (!disk.delete(uri.path)) throw missing();
+    }
+  };
+  const openDocuments = new Map();
+  vscode.workspace.openTextDocument = async uri => {
+    if (openDocuments.has(uri.path)) return openDocuments.get(uri.path);
+    const content = disk.get(uri.path);
+    if (content === undefined) throw missing();
+    const document = {
+      uri, content, isDirty: false,
+      getText() { return this.content; },
+      get lineCount() { return this.content.split(/\r\n|\r|\n/).length; },
+      get eol() { return vscode.EndOfLine.LF; },
+      positionAt(offset) {
+        const prefix = this.content.slice(0, offset);
+        const line = (prefix.match(/\n/g) || []).length;
+        const last = prefix.slice(prefix.lastIndexOf("\n") + 1).replace(/\r$/, "");
+        return { line, character: last.length };
+      }
+    };
+    openDocuments.set(uri.path, document);
+    vscode.workspace.textDocuments.push(document);
+    return document;
+  };
+  vscode.window.showTextDocument = async document => ({
+    document,
+    edit: async callback => {
+      const replacements = [];
+      const accepted = callback({ replace: (range, text) => replacements.push({ range, text }) });
+      if (accepted === false) return false;
+      let updated = document.getText();
+      for (const replacement of replacements.reverse()) {
+        const start = offsetOf(updated, replacement.range.start);
+        const end = offsetOf(updated, replacement.range.end);
+        updated = updated.slice(0, start) + replacement.text + updated.slice(end);
+      }
+      document.content = updated;
+      disk.set(document.uri.path, updated);
+      return true;
+    }
+  });
+  await provider.render(provider.view);
+  const chat = provider.chat;
+  assert.equal(chat.workspaceUri.scheme, "memfs");
+  assert.equal(chat.workspaceUri.path, "/project");
+  const files = [
+    { file: "src/mod.ts", status: "modified", additions: 1, deletions: 1,
+      patch: "@@ -1,3 +1,3 @@\n head\n-old\n+new\n keep\n" },
+    { file: "src/added.ts", status: "added", additions: 1, deletions: 0,
+      patch: "@@ -0,0 +1 @@\n+new file\n" },
+    { file: "src/deleted.ts", status: "deleted", additions: 0, deletions: 1,
+      patch: "@@ -1 +0,0 @@\n-old file\n" }
+  ];
+  stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  await chat.handle({ type: "ready" });
+  await chat.handle({ type: "saveDraft", sessionID: "", text: "virtual draft" });
+  await chat.flushDrafts();
+  assert.equal(workspaceStorageValues.get(`conversation-drafts:${encodeURIComponent(folder.toString())}`).drafts[""], "virtual draft");
+  assert.equal(await chat.snapshotIgnored(), undefined);
+  chat.client.sdk.session.get = async () => ({});
+  chat.client.sdk.message.list = async () => reviewMessages(files.map(file => file.file));
+  chat.client.sdk.session.diff = async () => files;
+  await chat.select(session.id);
+
+  const modDocument = await vscode.workspace.openTextDocument(memUri("/project/src/mod.ts"));
+  modDocument.isDirty = true;
+  await assert.rejects(chat.handle({ type: "changeTurn", sessionID: session.id, messageID: "answer", action: "restore" }),
+    /Save your open files before undoing or restoring changes/);
+  modDocument.isDirty = false;
+
+  setChoice("Undo changes");
+  await chat.handle({ type: "loadReview", sessionID: session.id });
+  assert.deepEqual(posted.findLast(message => message.type === "conversationChanges").files.map(file => file.path),
+    ["src/added.ts", "src/deleted.ts", "src/mod.ts"]);
+  await chat.handle({ type: "undoReviewFile", sessionID: session.id, path: "src/mod.ts" });
+  assert.equal(disk.get("/project/src/mod.ts"), "head\nold\nkeep\n");
+  assert.equal(modDocument.getText(), "head\nold\nkeep\n");
+
+  const addedDocument = await vscode.workspace.openTextDocument(memUri("/project/src/added.ts"));
+  addedDocument.isDirty = true;
+  await assert.rejects(chat.handle({ type: "undoReviewFile", sessionID: session.id, path: "src/added.ts" }),
+    /This file changed after the agent's response; no changes were undone/);
+  assert.equal(disk.get("/project/src/added.ts"), "new file\n");
+  addedDocument.isDirty = false;
+  await chat.handle({ type: "undoReviewFile", sessionID: session.id, path: "src/added.ts" });
+  assert.equal(disk.has("/project/src/added.ts"), false);
+  assert.ok(deletes.some(entry => entry.path === "/project/src/added.ts"));
+  let latest = posted.findLast(message => message.type === "conversationChanges");
+  assert.equal(latest.files.find(file => file.path === "src/added.ts").restoreAvailable, true);
+  setChoice("Restore changes");
+  await chat.handle({ type: "restoreReviewFile", sessionID: session.id, path: "src/added.ts" });
+  assert.equal(disk.get("/project/src/added.ts"), "new file\n");
+  assert.ok(writes.some(entry => entry.path === "/project/src/added.ts" && entry.content === "new file\n"));
+  latest = posted.findLast(message => message.type === "conversationChanges");
+  assert.equal(latest.files.find(file => file.path === "src/added.ts").restoreAvailable, false);
+
+  setChoice("Undo changes");
+  await chat.handle({ type: "undoReviewFile", sessionID: session.id, path: "src/deleted.ts" });
+  assert.equal(disk.get("/project/src/deleted.ts"), "old file\n");
+  latest = posted.findLast(message => message.type === "conversationChanges");
+  assert.equal(latest.files.find(file => file.path === "src/deleted.ts").restoreAvailable, true);
+  setChoice("Restore changes");
+  await chat.handle({ type: "restoreReviewFile", sessionID: session.id, path: "src/deleted.ts" });
+  assert.equal(disk.has("/project/src/deleted.ts"), false);
+  latest = posted.findLast(message => message.type === "conversationChanges");
+  assert.equal(latest.files.find(file => file.path === "src/deleted.ts").restoreAvailable, false);
+});
+
+test("connecting probes optional capabilities and reports availability to the service manager", async t => {
+  const { provider, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const serviceManager = chat.serviceManager;
+  const notes = [];
+  serviceManager.noteCapability = (name, state) => { notes.push([name, state]); };
+  serviceManager.endpointForChat = async () => ({ url: "http://127.0.0.1:4096" });
+  const originalFromEndpoint = OpenCodeGateway.fromEndpoint;
+  t.after(() => { OpenCodeGateway.fromEndpoint = originalFromEndpoint; });
+  OpenCodeGateway.fromEndpoint = async () => new OpenCodeGateway({
+    session: { form: { list: async () => [] }, diff: async () => [], inbox: { list: async () => [] } }
+  }, "/workspace");
+  await chat.connect();
+  assert.ok(chat.client instanceof OpenCodeGateway);
+  assert.deepEqual(notes, [["Forms", "available"], ["Diffs", "available"], ["Message queue", "available"]]);
+
+  notes.length = 0;
+  OpenCodeGateway.fromEndpoint = async () => new OpenCodeGateway({ session: {} }, "/workspace");
+  await chat.connect();
+  assert.deepEqual(notes, [["Forms", "unavailable"], ["Diffs", "unavailable"], ["Message queue", "unavailable"]]);
+});
+
+test("panel service controls reflect state, confirm stop, clear chat, and serialize transitions", async t => {
+  const { provider, posted, dialogs, outputLogs, clipboard, openedUris, setChoice, dispose } = setup();
+  t.after(dispose);
+  const chat = provider.chat;
+  const serviceManager = chat.serviceManager;
+  const { connect } = stubConnection(t, chat, async () => ({ data: [session], cursor: {} }));
+  let startCalls = 0;
+  let stopCalls = 0;
+  let stopError;
+  const details = {
+    cliVersion: "2.3.2", sdkVersion: "2.3.2", connection: "connected",
+    endpoint: "http://127.0.0.1:4096", serviceVersion: "2.3.2",
+    eventStream: "not started", capabilities: {}
+  };
+  serviceManager.canManageLocalService = () => true;
+  serviceManager.phase = "stopped";
+  serviceManager.serviceVersion = undefined;
+  serviceManager.stateError = undefined;
+  serviceManager.diagnose = async () => details;
+  serviceManager.start = async () => {
+    startCalls++;
+    serviceManager.phase = "connected";
+    serviceManager.serviceVersion = "2.6.3";
+    serviceManager.stateError = undefined;
+    return { url: details.endpoint };
+  };
+  serviceManager.stop = async () => {
+    stopCalls++;
+    if (stopError) {
+      serviceManager.stateError = stopError.message;
+      throw stopError;
+    }
+    serviceManager.phase = "stopped";
+    serviceManager.serviceVersion = undefined;
+    serviceManager.stateError = undefined;
+    return true;
+  };
+
+  await chat.handle({ type: "ready" });
+  assert.deepEqual({ ...posted.findLast(message => message.type === "serviceState") },
+    { type: "serviceState", state: "stopped", action: "start" });
+  assert.deepEqual({ ...posted.findLast(message => message.type === "serviceNotice") }, { type: "serviceNotice" });
+  assert.equal(connect.mock.callCount(), 1);
+
+  setChoice(undefined);
+  await chat.handle({ type: "serviceHelp", action: "install" });
+  assert.ok(dialogs.some(args => args[0] === "Install the stable OpenCode CLI, then run 'opencode service start' or enable automatic startup in the extension settings."));
+  setChoice("Open installation guide");
+  await chat.handle({ type: "serviceHelp", action: "install" });
+  assert.equal(openedUris.at(-1).toString(), "https://opencode.ai/docs/#cli");
+  setChoice("Copy diagnostics");
+  await chat.handle({ type: "serviceHelp", action: "diagnostics" });
+  assert.match(outputLogs.join("\n"), /^OpenCode CLI: 2\.3\.2$/m);
+  assert.equal(clipboard.length, 1);
+
+  await chat.handle({ type: "service", action: "start" });
+  await waitUntil(() => connect.mock.callCount() === 2 && !chat.refreshing);
+  assert.equal(startCalls, 1);
+  assert.deepEqual({ ...posted.findLast(message => message.type === "serviceState") },
+    { type: "serviceState", state: "connected", action: "stop" });
+  assert.match(posted.findLast(message => message.type === "serviceNotice").message, /2\.6\.3 has not been tested/);
+
+  let releaseStart;
+  const gate = new Promise(resolve => { releaseStart = resolve; });
+  let gatedStarts = 0;
+  const normalStart = serviceManager.start;
+  serviceManager.start = async () => {
+    gatedStarts++;
+    await gate;
+    serviceManager.phase = "connected";
+    serviceManager.serviceVersion = "2.6.3";
+    return { url: details.endpoint };
+  };
+  const firstStart = chat.handle({ type: "service", action: "start" });
+  await settle();
+  await chat.handle({ type: "service", action: "start" });
+  assert.equal(gatedStarts, 1);
+  releaseStart();
+  await firstStart;
+  await waitUntil(() => connect.mock.callCount() === 3 && !chat.refreshing);
+  serviceManager.start = normalStart;
+
+  const manageable = serviceManager.canManageLocalService;
+  serviceManager.canManageLocalService = () => false;
+  await chat.handle({ type: "service", action: "start" });
+  const unmanaged = posted.findLast(message => message.type === "serviceState");
+  assert.equal(unmanaged.state, "unmanaged");
+  assert.match(unmanaged.reason, /A custom endpoint is configured/);
+  assert.equal(startCalls, 1);
+  serviceManager.canManageLocalService = manageable;
+
+  chat.client.sdk.session.active = async () => ({ [session.id]: { type: "running" } });
+  await chat.select(session.id);
+  assert.equal(posted.findLast(message => message.type === "execution").execution?.state, "running");
+
+  posted.length = 0;
+  dialogs.length = 0;
+  setChoice(undefined);
+  await chat.handle({ type: "service", action: "stop" });
+  assert.equal(stopCalls, 0);
+  assert.ok(dialogs.some(args => args[0] === "Stop the OpenCode service at http://127.0.0.1:4096? This will interrupt active conversations." &&
+    args[1]?.modal === true && args[2] === "Stop service"));
+  assert.ok(chat.client);
+
+  stopError = new Error("Could not stop the OpenCode service: Stop refused");
+  setChoice("Stop service");
+  await chat.handle({ type: "service", action: "stop" });
+  assert.equal(stopCalls, 1);
+  const failedState = posted.findLast(message => message.type === "serviceState");
+  assert.equal(failedState.state, "connected");
+  assert.equal(failedState.error, stopError.message);
+  assert.deepEqual(failedState.help, ["diagnostics"]);
+  assert.ok(chat.client);
+  assert.equal(posted.some(message => message.type === "status" && message.message === "OpenCode service stopped."), false);
+
+  stopError = undefined;
+  posted.length = 0;
+  setChoice("Stop service");
+  await chat.handle({ type: "service", action: "stop" });
+  assert.equal(stopCalls, 2);
+  assert.equal(chat.client, undefined);
+  assert.ok(posted.some(message => message.type === "status" && message.message === "OpenCode service stopped."));
+  assert.equal(posted.findLast(message => message.type === "execution").execution, undefined);
+  assert.deepEqual({ ...posted.findLast(message => message.type === "serviceState") },
+    { type: "serviceState", state: "stopped", action: "start" });
+
+  const connections = connect.mock.callCount();
+  setChoice(undefined);
+  provider.refreshChat();
+  await settle();
+  await settle();
+  assert.equal(connect.mock.callCount(), connections);
+
+  await chat.handle({ type: "service", action: "start" });
+  await waitUntil(() => connect.mock.callCount() === connections + 1 && !chat.refreshing);
+  assert.equal(posted.findLast(message => message.type === "serviceState").state, "connected");
+});
+
+test("model variants are listed, selected, sent to sessions, and preserved by events", async t => {
+  const { provider, posted, settings, dispose } = setup("/workspace", new Map(), {
+    "opencodeCompanion.defaultModel": "fixture/chat"
+  });
+  t.after(dispose);
+  const chat = provider.chat;
+  const models = [
+    { id: "chat", providerID: "fixture", name: "Chat", enabled: true, limit: { context: 100000 },
+      variants: ["low", { id: "high" }, { id: "max" }, "low", "", 42] },
+    { id: "plain", providerID: "fixture", name: "Plain", enabled: true, variants: [] },
+    { id: "disabled", providerID: "fixture", name: "Disabled", enabled: false, variants: ["low"] }
+  ];
+  let sdkSessions = [session];
+  const created = [];
+  const switched = [];
+  t.mock.method(chat, "connect", async () => {
+    chat.client = new OpenCodeGateway({
+      session: {
+        list: async () => ({ data: sdkSessions, cursor: {} }),
+        active: async () => ({}),
+        get: async () => ({}),
+        inbox: { list: async () => [] },
+        form: { list: async () => [], reply: async () => {}, cancel: async () => {} },
+        create: async input => {
+          created.push(input);
+          const createdSession = { id: "created", title: "Created", model: input.model, agent: input.agent };
+          sdkSessions = [session, createdSession];
+          return createdSession;
+        },
+        switchModel: async input => { switched.push(input); }
+      },
+      model: {
+        list: async () => ({ data: models }),
+        default: async () => ({ data: { id: "chat", providerID: "fixture", variant: "high" } })
+      },
+      message: { list: async () => ({ data: [], cursor: {} }) },
+      permission: { list: async () => [] },
+      agent: { list: async () => ({ data: [] }) }
+    }, chat.directory);
+  });
+  const events = t.mock.method(chat, "events", async () => {});
+
+  await chat.handle({ type: "ready" });
+  const listed = posted.find(message => message.type === "models").models;
+  assert.deepEqual(listed.map(entry => entry.key), [
+    '["fixture","chat"]',
+    '["fixture","chat","high"]',
+    '["fixture","chat","low"]',
+    '["fixture","chat","max"]',
+    '["fixture","plain"]'
+  ]);
+  assert.equal(listed.find(entry => entry.key === '["fixture","chat","high"]').variant, "high");
+  assert.equal(listed.some(entry => entry.variant === "disabled" || entry.id === "disabled"), false);
+  assert.deepEqual(chat.fallbackModel, { id: "chat", providerID: "fixture", variant: "high" });
+  assert.equal(posted.findLast(message => message.type === "modelSelection").key, '["fixture","chat"]');
+  assert.equal(posted.findLast(message => message.type === "modelSelection").label, "fixture / chat");
+  assert.equal(chat.modelLimits.get('["fixture","chat"]'), 100000);
+  assert.equal(chat.modelLimits.get('["fixture","chat","low"]'), 100000);
+  assert.equal(chat.modelLimits.get('["fixture","chat","max"]'), 100000);
+  assert.equal(chat.modelLimits.has('["fixture","plain"]'), false);
+
+  settings.set("opencodeCompanion.defaultModel", "");
+  chat.applySettings();
+  assert.equal(posted.findLast(message => message.type === "modelSelection").key, '["fixture","chat","high"]');
+  assert.equal(posted.findLast(message => message.type === "modelSelection").label, "fixture / chat (high)");
+
+  await chat.select(session.id);
+  assert.equal(posted.findLast(message => message.type === "usage").contextLimit, 100000);
+  await chat.handle({ type: "model", sessionID: session.id, modelKey: '["fixture","chat","low"]' });
+  assert.deepEqual(switched[0], {
+    sessionID: session.id, model: { id: "chat", providerID: "fixture", variant: "low" }
+  });
+  assert.equal(posted.findLast(message => message.type === "modelSelection").label, "fixture / chat (low)");
+
+  await chat.handle({ type: "new" });
+  assert.deepEqual(created[0].model, { id: "chat", providerID: "fixture", variant: "low" });
+  assert.equal(chat.sessionID, "created");
+
+  events.mock.restore();
+  const queue = [];
+  let notify;
+  chat.client.sdk.event = { subscribe: async function* ({ signal }) {
+    while (!signal.aborted) {
+      if (!queue.length) {
+        await new Promise(resolve => {
+          notify = resolve;
+          signal.addEventListener("abort", resolve, { once: true });
+        });
+      }
+      while (queue.length) yield { created: 1, ...queue.shift() };
+    }
+  } };
+  void chat.events();
+  await settle();
+  queue.push({ type: "session.model.selected", data: {
+    sessionID: "created", model: { id: "chat", providerID: "fixture", variant: "high" }
+  } });
+  notify?.();
+  notify = undefined;
+  await waitUntil(() => posted.filter(message => message.type === "modelSelection").at(-1).key === '["fixture","chat","high"]');
+  assert.equal(posted.filter(message => message.type === "modelSelection").at(-1).label, "fixture / chat (high)");
 });

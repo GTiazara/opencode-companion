@@ -72,6 +72,26 @@ observées, le point de terminaison et l’état du flux d’événements dans l
 panneau Sortie **OpenCode Prompt GUI**. Choisissez **Copier le diagnostic** pour
 le partager.
 
+Une fois connecté, le bouton d’alimentation dans l’en-tête du chat, près de la
+ligne d’état, indique si le service fonctionne et permet de démarrer ou d’arrêter
+le service local géré sans quitter le panneau. L’arrêt demande confirmation car
+les conversations actives sont interrompues ; le chat efface ensuite son client
+et son flux d’événements et reste arrêté jusqu’à ce que vous redémarriez le
+service. Le bouton partage ses actions de démarrage, d’arrêt, de confirmation et
+de dépannage avec les commandes de la palette et reste synchronisé après l’une
+ou l’autre commande ou à la réouverture du panneau. Avec un point de terminaison
+personnalisé, le bouton est désactivé et explique que l’extension ne peut pas
+démarrer ni arrêter ce service. Les erreurs proposent les actions guide
+d’installation et diagnostic.
+
+À la connexion, l’extension sonde les API facultatives d’OpenCode. Un
+avertissement localisé signale lorsque la version du service en cours n’a pas
+été testée avec cette extension (les versions testées sont 2.0.x à 2.3.x ; les
+versions stables plus récentes restent acceptées) ou lorsque des fonctions
+facultatives comme les formulaires interactifs, les diffs ou la file de messages
+sont indisponibles. L’avertissement disparaît lorsque la situation est résolue ou
+que le service s’arrête, et le diagnostic inclut les API facultatives observées.
+
 Dans les **Paramètres**, recherchez `opencodeCompanion` pour configurer le
 chemin du CLI, un point de terminaison HTTP(S) facultatif, le démarrage
 automatique, le modèle et l’agent par défaut, les notifications de fin et de
@@ -88,12 +108,20 @@ corriger une erreur d’authentification fournisseur, exécutez
 
 ## Utilisation
 
-1. Installez l'extension et ouvrez un dossier local fiable.
+1. Installez l'extension et ouvrez un dossier d'espace de travail fiable, en
+   local, à distance (Remote-SSH, WSL ou Dev Containers) ou dans un espace de
+   travail virtuel.
 2. Cliquez sur **OpenCode Prompt GUI** dans la barre latérale, ou lancez
    **OpenCode Prompt GUI: ouvrir le chat** depuis la palette de commandes.
 3. Choisissez un agent depuis le bouton en haut du panneau. Les raccourcis
    **Build** et **Plan** du composeur modifient la même sélection quand ces
-   modes sont disponibles. Choisissez aussi le modèle dans le composeur.
+   modes sont disponibles. Choisissez aussi le modèle dans le composeur. Lorsqu'un
+   modèle propose des variantes, chacune est listée après le modèle de base et
+   affichée sous la forme `fournisseur / modèle (variante)`. La variante
+   sélectionnée est conservée à la création, au changement ou à la restauration
+   des conversations, dans les événements de modèle de session et comme modèle de
+   repli ; le réglage `defaultModel` choisit le modèle de base et sa variante par
+   défaut.
 4. Le bouton **Historique** ouvre la liste des conversations. Les lignes dont
    une autre conversation attend une autorisation ou une réponse affichent un
    badge **Action requise**. **Afficher les conversations archivées** bascule
@@ -267,6 +295,18 @@ indique aussi la taille du contexte de la dernière réponse, comparée à la
 limite du modèle. Si le panneau est masqué à la fin d'une réponse, une
 notification permet d'ouvrir la conversation.
 
+Remote-SSH, WSL, Dev Containers et les espaces de travail virtuels sont pris en
+charge. L'extension accepte tous les schémas de dossier d'espace de travail et
+suit l'espace de travail dans l'hôte d'extension distant. Les dossiers `file` et
+`vscode-remote` utilisent les chemins du système de fichiers ; les dossiers
+virtuels, comme les dépôts virtuels, utilisent l'API `workspace.fs` de VS Code et
+un confinement par URI. Les brouillons, décisions de revue et restaurations en
+attente sont indexés par URI de dossier pour les schémas non locaux, et les diffs,
+annulations et restaurations de la revue utilisent `workspace.fs` dans les espaces
+de travail virtuels. Les instantanés Git des fichiers ignorés s'appliquent
+uniquement aux dossiers `file` et `vscode-remote` et sont ignorés dans les espaces
+de travail virtuels.
+
 Dans un espace de travail multi-dossiers, la commande **OpenCode Prompt GUI:
 choisir le dossier** permet de changer de dossier. L'interface suit la langue
 de l'éditeur : français si elle est configurée en français, anglais sinon.
@@ -301,7 +341,6 @@ d'autorisation.
 - Les pièces jointes sont limitées à huit éléments et 1 Mo par fichier déposé.
 - La capture de terminal exige l’intégration du shell et ne peut joindre que la
   sortie d’une commande lancée après la demande de capture.
-- Les variantes de modèle ne sont pas encore prises en charge.
 - La navigation au clavier et le focus visible ont été vérifiés dans VS Code
   avec les thèmes Dark Modern, Light Modern et High Contrast. Ce n'est ni un
   audit avec lecteur d'écran ni une déclaration de conformité WCAG.
@@ -322,9 +361,12 @@ d'autorisation.
 
 ## Développement et paquet local
 
-L'activation et le cycle de vie du panneau restent dans [`src/extension.ts`](src/extension.ts).
+L'activation et le cycle de vie du panneau restent dans [`src/extension.ts`](src/extension.ts),
+le [gestionnaire de service](src/serviceManager.ts) possède l'état et les
+transitions du service, et les [actions de service partagées](src/serviceActions.ts)
+relient la palette de commandes et le panneau.
 Le [contrôleur](src/chatController.ts) orchestre les commandes et l'état d'exécution ;
-l'[adaptateur OpenCode](src/openCodeGateway.ts) possède les appels SDK et la reconnexion.
+l'[adaptateur OpenCode](src/openCodeGateway.ts) possède les appels SDK, les capacités et la reconnexion.
 La [gestion du contexte de fichiers](src/workspaceContext.ts) et la
 [capture ponctuelle du terminal](src/terminalOutput.ts) isolent les API de l’IDE.
 Le [template](src/chatWebview.ts) se charge des ressources et de la CSP.

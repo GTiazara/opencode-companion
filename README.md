@@ -69,6 +69,23 @@ guide. **Show Diagnostics** writes the extension, SDK, CLI and service versions,
 observed optional API support, endpoint and event-stream state to the
 **OpenCode Prompt GUI** Output channel; choose **Copy diagnostics** to share it.
 
+While connected, the power button in the chat header next to the status line
+shows whether the service is running and lets you start or stop the managed local
+service without leaving the panel. Stopping asks for confirmation because active
+conversations are interrupted; the chat then clears its client and event stream
+and stays stopped until you start the service again. The button shares its start,
+stop, confirmation and troubleshooting actions with the Command Palette commands
+and stays in sync after either route ran or when the panel reopens. With a custom
+endpoint configured, the button is disabled and explains that the extension cannot
+start or stop that service. Errors offer install guide and diagnostic actions.
+
+When connecting, the extension probes optional OpenCode APIs. A localized notice
+warns when the running service version has not been tested with this extension
+(tested versions are 2.0.x to 2.3.x; newer stable versions still connect) or when
+optional features such as interactive forms, diffs or the message queue are
+unavailable. The notice clears when the situation resolves or the service stops,
+and the diagnostic report includes the observed optional API support.
+
 Open **Settings** and search for `opencodeCompanion` to configure the CLI path,
 an optional HTTP(S) endpoint, automatic service startup, default model and
 agent, notifications for completed responses and waiting conversations,
@@ -83,12 +100,18 @@ with other OpenCode instances. To fix a provider authentication error, run
 
 ## Usage
 
-1. Install the extension and open a trusted local folder.
+1. Install the extension and open a trusted workspace folder, locally, remotely
+   (Remote-SSH, WSL or Dev Containers) or in a virtual workspace.
 2. Click **OpenCode Prompt GUI** in the sidebar, or run **OpenCode Prompt GUI:
    Open Chat** from the Command Palette.
 3. Choose an agent from the header button. The composer's **Build** and
    **Plan** shortcuts change the same selection when those modes are available.
-   Select the model in the composer as well.
+   Select the model in the composer as well. When a model exposes variants,
+   each variant is listed after the base model and shown as
+   `provider / model (variant)`. The selected variant is kept when creating,
+   switching or restoring conversations, in session model events, and as the
+   fallback model; the `defaultModel` setting chooses the base model and its
+   default variant.
 4. Use **History** to find conversations. Rows with a pending permission request
    or question in another conversation show an **Action required** badge. Use
    **Show archived conversations** to browse archived conversations and
@@ -238,6 +261,15 @@ shows the context size of the latest answer compared with the model's limit.
 If the panel is hidden when a response ends, a notification can open the
 conversation.
 
+Remote-SSH, WSL, Dev Containers and virtual workspaces are supported. The
+extension accepts every workspace folder scheme and follows the workspace in the
+remote extension host. `file` and `vscode-remote` folders use filesystem paths;
+virtual folders such as virtual repositories use VS Code's `workspace.fs` API and
+URI-based confinement. Drafts, review decisions and pending restores are keyed by
+folder URI for non-local schemes, and review diffs, undo and restore use
+`workspace.fs` in virtual workspaces. Ignored-file Git snapshots apply only to
+`file` and `vscode-remote` folders and are skipped in virtual workspaces.
+
 In a multi-folder workspace, use **OpenCode Prompt GUI: Choose Folder** to change
 folders. The interface follows the editor language: French for French locales,
 English otherwise.
@@ -265,7 +297,6 @@ in doubt.
 - Attachments are limited to eight items and 1 MB per dropped file.
 - Terminal capture requires shell integration and can only attach output from
   a command started after capture is requested.
-- Model variants are not yet supported.
 - Keyboard navigation and visible focus have been checked in VS Code with the
   Dark Modern, Light Modern and High Contrast themes. This is not a screen-reader
   audit or a WCAG conformance claim.
@@ -283,11 +314,14 @@ in doubt.
 
 ## Development and local package
 
-[`src/extension.ts`](src/extension.ts) owns the panel lifecycle. The
-[controller](src/chatController.ts) coordinates commands and execution state,
-the [OpenCode gateway](src/openCodeGateway.ts) handles SDK calls and reconnection,
-and the [template](src/chatWebview.ts) owns webview assets and CSP. Both sides
-validate incoming [protocol messages](media/chatProtocol.js). The
+[`src/extension.ts`](src/extension.ts) owns the panel lifecycle, the
+[service manager](src/serviceManager.ts) owns service state and transitions, and
+[shared service actions](src/serviceActions.ts) connect the Command Palette and
+panel. The [controller](src/chatController.ts) coordinates commands and execution
+state, the [OpenCode gateway](src/openCodeGateway.ts) handles SDK calls,
+capabilities and reconnection, and the [template](src/chatWebview.ts) owns webview
+assets and CSP. Both sides validate incoming
+[protocol messages](media/chatProtocol.js). The
 [transcript merge](media/transcriptState.js) runs independently of the DOM.
 The [workspace context](src/workspaceContext.ts) and
 [one-shot terminal capture](src/terminalOutput.ts) isolate IDE APIs.

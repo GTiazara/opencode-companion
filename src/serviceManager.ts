@@ -2,13 +2,25 @@ import * as vscode from "vscode";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import type { Endpoint } from "@opencode/client/service";
-import { openCodeModules, supportsOpenCodeVersion } from "./openCodeGateway.js";
+import { isTestedOpenCodeVersion, openCodeModules, supportsOpenCodeVersion } from "./openCodeGateway.js";
 
 const execFile = promisify(execFileCallback);
 const authPattern = /authentication|authenticate|unauthori[sz]ed|forbidden|invalid.{0,20}(?:api.?key|credential|token|auth)|(?:api.?key|credential|token|auth).{0,20}(?:invalid|missing|expired)|no.{0,20}(?:api.?key|credential|token)|not.{0,20}authenticated|login required|auth(?:entication|orization|orisation)?[\s._-]*(?:error|failed|required|missing)/i;
+const customEndpointReason = "A custom endpoint is configured. The extension cannot start or stop that service.";
 
 export type EventStreamState = "not started" | "connecting" | "connected" | "reconnecting";
 export type CapabilityState = "available" | "unavailable" | "unknown";
+export type CapabilityName = "Forms" | "Diffs" | "Message queue";
+export type ServicePhase = "connected" | "starting" | "stopping" | "stopped" | "error";
+export type ServiceState = ServicePhase | "unmanaged";
+export type ServiceHelp = "install" | "diagnostics";
+export type ServiceStateView = {
+  state: ServiceState;
+  action?: "start" | "stop";
+  error?: string;
+  reason?: string;
+  help?: ServiceHelp[];
+};
 
 export type ServiceDiagnostics = {
   cliVersion: string;
@@ -33,6 +45,10 @@ function safeEndpoint(value: string): string {
   } catch {
     return "invalid endpoint";
   }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 // Service.ensure spawns the command without shell options. On Windows, .cmd/.bat files
@@ -84,14 +100,46 @@ export class ServiceManager implements vscode.Disposable {
   private readonly capabilities = new Map<string, CapabilityState>([
     ["Forms", "unknown"], ["Diffs", "unknown"], ["Message queue", "unknown"]
   ]);
+  private readonly listeners = new Set<() => void>();
   private eventStream: EventStreamState = "not started";
+  private phase: ServicePhase = "stopped";
+  private serviceVersion?: string;
+  private stateError?: string;
   private starting?: Promise<Endpoint>;
+  private queue: Promise<void> = Promise.resolve();
   private startedByExtension = false;
   private autoStartSuppressed = false;
   private ownedPID?: number;
   private disposed = false;
 
   constructor(private readonly sdkVersion: string, private readonly output: vscode.OutputChannel) {}
+
+  onDidChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private emit(): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        console.warn("OpenCode Prompt GUI: service listener failed.", error);
+      }
+    }
+  }
+
+  private setPhase(phase: ServicePhase): void {
+    const changed = this.phase !== phase;
+    this.phase = phase;
+    if (changed) this.emit();
+  }
+
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
 
   private settings() {
     const config = vscode.workspace.getConfiguration("opencodeCompanion");
@@ -105,6 +153,55 @@ export class ServiceManager implements vscode.Disposable {
 
   canManageLocalService(): boolean {
     return !this.settings().endpoint;
+  }
+
+  getState(): ServiceStateView {
+    const customError = this.phase === "error" && this.stateError ? { error: this.stateError } : {};
+    if (!this.canManageLocalService()) {
+      return {
+        state: "unmanaged",
+        reason: vscode.l10n.t(customEndpointReason),
+        ...(this.phase === "error" && this.stateError
+          ? { error: this.stateError, help: ["diagnostics" as const] }
+          : {})
+      };
+    }
+    if (this.phase === "connected") {
+      return {
+        state: "connected", action: "stop",
+        ...(this.stateError ? { error: this.stateError, help: ["diagnostics" as const] } : {})
+      };
+    }
+    if (this.phase === "stopped") return { state: "stopped", action: "start" };
+    if (this.phase === "error") {
+      return {
+        state: "error", action: "start", ...customError,
+        help: ["install", "diagnostics"]
+      };
+    }
+    return { state: this.phase };
+  }
+
+  getVersion(): string | undefined {
+    return this.phase === "connected" || this.phase === "error" ? this.serviceVersion : undefined;
+  }
+
+  getNotice(): string | undefined {
+    if (this.phase !== "connected") return undefined;
+    const parts: string[] = [];
+    if (this.serviceVersion && !isTestedOpenCodeVersion(this.serviceVersion)) {
+      parts.push(vscode.l10n.t(
+        "OpenCode service version {0} has not been tested with this extension (tested versions: 2.0.x to 2.3.x). Some features may not work as expected.",
+        this.serviceVersion
+      ));
+    }
+    const unavailable = [...this.capabilities.entries()]
+      .filter(([, state]) => state === "unavailable")
+      .map(([name]) => vscode.l10n.t(name));
+    if (unavailable.length) {
+      parts.push(vscode.l10n.t("Optional features unavailable with this OpenCode service: {0}.", unavailable.join(", ")));
+    }
+    return parts.length ? parts.join(" ") : undefined;
   }
 
   private customEndpoint(value: string): Endpoint {
@@ -144,27 +241,67 @@ export class ServiceManager implements vscode.Disposable {
     return OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }).server.info();
   }
 
+  private async verifyEndpoint(endpoint: Endpoint): Promise<void> {
+    try {
+      const info = await this.serverInfo(endpoint);
+      if (!supportsOpenCodeVersion(info.version)) {
+        throw new Error(vscode.l10n.t("OpenCode service version {0} is not supported. Use version 2.0.0 or newer.", info.version));
+      }
+      this.serviceVersion = info.version;
+      this.stateError = undefined;
+      this.setPhase("connected");
+    } catch (error) {
+      this.serviceVersion = undefined;
+      this.stateError = errorMessage(error);
+      this.setPhase("error");
+      throw error;
+    }
+  }
+
+  private setStopped(): void {
+    this.serviceVersion = undefined;
+    this.stateError = undefined;
+    this.phase = "stopped";
+    this.emit();
+  }
+
   async endpointForChat(): Promise<Endpoint | undefined> {
     const found = await this.discover();
     if (found) {
-      if (this.settings().endpoint) {
-        const info = await this.serverInfo(found);
-        if (!supportsOpenCodeVersion(info.version)) {
-          throw new Error(vscode.l10n.t("OpenCode service version {0} is not supported. Use version 2.0.0 or newer.", info.version));
-        }
-      }
+      await this.verifyEndpoint(found);
       return found;
     }
     if (this.settings().autoStart && !this.autoStartSuppressed) return this.start();
+    if (this.phase !== "stopped" || this.stateError || this.serviceVersion) this.setStopped();
     return undefined;
   }
 
   start(): Promise<Endpoint> {
     if (this.settings().endpoint) {
-      return Promise.reject(new Error(vscode.l10n.t("A custom endpoint is configured. The extension cannot start or stop that service.")));
+      return Promise.reject(new Error(vscode.l10n.t(customEndpointReason)));
     }
     this.autoStartSuppressed = false;
-    return this.starting ??= this.startService().finally(() => { this.starting = undefined; });
+    if (this.starting) return this.starting;
+    this.stateError = undefined;
+    if (this.phase !== "stopping") this.setPhase("starting");
+    const run = this.enqueue(async () => {
+      this.setPhase("starting");
+      this.stateError = undefined;
+      try {
+        const endpoint = await this.startService();
+        this.stateError = undefined;
+        this.setPhase("connected");
+        return endpoint;
+      } catch (error) {
+        this.serviceVersion = undefined;
+        this.stateError = errorMessage(error);
+        this.setPhase("error");
+        throw error;
+      }
+    });
+    this.starting = run;
+    void run.finally(() => { if (this.starting === run) this.starting = undefined; }).catch(() => undefined);
+    return run;
   }
 
   private async startService(): Promise<Endpoint> {
@@ -177,32 +314,62 @@ export class ServiceManager implements vscode.Disposable {
       version: supportsOpenCodeVersion,
       onStart: () => { spawnedByThisCall = true; }
     });
+    let info;
     try {
-      const info = await this.serverInfo(endpoint);
-      if (spawnedByThisCall) {
-        this.startedByExtension = true;
-        this.ownedPID = info.pid;
-      } else if (this.ownedPID !== info.pid) {
-        this.startedByExtension = false;
-        this.ownedPID = undefined;
-      }
+      info = await this.serverInfo(endpoint);
     } catch (error) {
       this.output.appendLine(vscode.l10n.t("The service started, but its process ID could not be recorded: {0}", String(error)));
+      return endpoint;
+    }
+    if (!supportsOpenCodeVersion(info.version)) {
+      throw new Error(vscode.l10n.t("OpenCode service version {0} is not supported. Use version 2.0.0 or newer.", info.version));
+    }
+    this.serviceVersion = info.version;
+    if (spawnedByThisCall) {
+      this.startedByExtension = true;
+      this.ownedPID = info.pid;
+    } else if (this.ownedPID !== info.pid) {
+      this.startedByExtension = false;
+      this.ownedPID = undefined;
     }
     return endpoint;
   }
 
-  async stop(): Promise<boolean> {
-    if (this.settings().endpoint) throw new Error(vscode.l10n.t("A custom endpoint is configured. The extension cannot start or stop that service."));
-    const { Service } = await openCodeModules();
-    const endpoint = await Service.discover({ version: supportsOpenCodeVersion });
-    if (!endpoint) return false;
-    await Service.stop({ pty: "handoff" });
-    this.autoStartSuppressed = true;
-    this.ownedPID = undefined;
-    this.startedByExtension = false;
-    this.eventStream = "not started";
-    return true;
+  stop(): Promise<boolean> {
+    if (this.settings().endpoint) {
+      return Promise.reject(new Error(vscode.l10n.t(customEndpointReason)));
+    }
+    return this.enqueue(async () => {
+      const previous: ServicePhase = this.phase === "connected" ? "connected" : this.phase === "error" ? "error" : "stopped";
+      const previousVersion = this.serviceVersion;
+      this.stateError = undefined;
+      this.setPhase("stopping");
+      try {
+        const { Service } = await openCodeModules();
+        const endpoint = await Service.discover({ version: supportsOpenCodeVersion });
+        if (!endpoint) {
+          this.autoStartSuppressed = true;
+          this.ownedPID = undefined;
+          this.startedByExtension = false;
+          this.eventStream = "not started";
+          this.setStopped();
+          return false;
+        }
+        await Service.stop({ pty: "handoff" });
+        this.autoStartSuppressed = true;
+        this.ownedPID = undefined;
+        this.startedByExtension = false;
+        this.eventStream = "not started";
+        this.setStopped();
+        return true;
+      } catch (error) {
+        this.stateError = vscode.l10n.t("Could not stop the OpenCode service: {0}", errorMessage(error));
+        this.serviceVersion = previousVersion;
+        this.phase = previous;
+        this.emit();
+        throw new Error(this.stateError, { cause: error });
+      }
+    });
   }
 
   async diagnose(): Promise<ServiceDiagnostics> {
@@ -245,11 +412,15 @@ export class ServiceManager implements vscode.Disposable {
     return result;
   }
 
-  noteCapability(name: "Forms" | "Diffs" | "Message queue", state: CapabilityState): void {
-    if (this.capabilities.get(name) !== state) {
+  noteCapability(name: CapabilityName, state: CapabilityState): void {
+    const previous = this.capabilities.get(name);
+    if (previous !== state) {
       this.output.appendLine(vscode.l10n.t("{0}: {1}", vscode.l10n.t(name), vscode.l10n.t(state)));
+      this.capabilities.set(name, state);
+      this.emit();
+    } else {
+      this.capabilities.set(name, state);
     }
-    this.capabilities.set(name, state);
   }
 
   setEventStream(state: EventStreamState): void {
