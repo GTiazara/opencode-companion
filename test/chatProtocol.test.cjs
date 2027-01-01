@@ -60,6 +60,13 @@ test("commands require the fields of their own variant", () => {
   assert.ok(isIncoming({ type: "restoreReviewFile", sessionID: "s1", path: "src/app.ts" }));
   assert.equal(isIncoming({ type: "restoreReviewFile", sessionID: "s1" }), false);
   assert.equal(isIncoming({ type: "constructor" }), false);
+  assert.ok(isIncoming({ type: "service", action: "start" }));
+  assert.ok(isIncoming({ type: "service", action: "stop" }));
+  assert.equal(isIncoming({ type: "service" }), false);
+  assert.equal(isIncoming({ type: "service", action: "restart" }), false);
+  assert.ok(isIncoming({ type: "serviceHelp", action: "install" }));
+  assert.ok(isIncoming({ type: "serviceHelp", action: "diagnostics" }));
+  assert.equal(isIncoming({ type: "serviceHelp", action: "other" }), false);
 });
 
 test("snapshots and stream updates validate their nested data", () => {
@@ -135,4 +142,24 @@ test("snapshots and stream updates validate their nested data", () => {
     files: [{ ...reviewFile, status: "unknown" }] }), false);
   assert.equal(isOutgoing({ type: "conversationChanges", sessionID: "s1",
     files: [{ ...reviewFile, restoreAvailable: undefined }] }), false);
+  for (const state of ["connected", "starting", "stopping", "stopped", "error", "unmanaged"]) {
+    assert.ok(isOutgoing({ type: "serviceState", state }), state);
+  }
+  assert.ok(isOutgoing({ type: "serviceState", state: "error", action: "start", error: "Failed",
+    help: ["install", "diagnostics"] }));
+  assert.ok(isOutgoing({ type: "serviceState", state: "unmanaged", reason: "Custom endpoint", help: ["diagnostics"] }));
+  assert.equal(isOutgoing({ type: "serviceState", state: "unknown" }), false);
+  assert.equal(isOutgoing({ type: "serviceState", state: "connected", action: "restart" }), false);
+  assert.equal(isOutgoing({ type: "serviceState", state: "connected", help: ["other"] }), false);
+  assert.equal(isOutgoing({ type: "serviceState", state: "connected", error: 1 }), false);
+  assert.ok(isOutgoing({ type: "serviceNotice" }));
+  assert.ok(isOutgoing({ type: "serviceNotice", message: "Notice" }));
+  assert.equal(isOutgoing({ type: "serviceNotice", message: 1 }), false);
+  assert.ok(isOutgoing({ type: "models", models: [
+    { id: "m", key: '["p","m"]', providerID: "p", name: "Model" },
+    { id: "m", key: '["p","m","fast"]', providerID: "p", name: "Model", variant: "fast" }
+  ] }));
+  assert.equal(isOutgoing({ type: "models", models: [
+    { id: "m", key: '["p","m"]', providerID: "p", name: "Model", variant: 1 }
+  ] }), false);
 });

@@ -334,5 +334,13 @@
   "\"{0}\" is waiting for your answer.": "« {0} » attend votre réponse.",
   "The saved staged revert state was invalid and has been cleared.": "L'état d'annulation enregistré était invalide et a été effacé.",
   "The saved review restores were invalid and have been cleared.": "Les restaurations de revue enregistrées étaient invalides et ont été effacées.",
-  "The saved conversation drafts were invalid and have been cleared.": "Les brouillons de conversation enregistrés étaient invalides et ont été effacés."
+  "The saved conversation drafts were invalid and have been cleared.": "Les brouillons de conversation enregistrés étaient invalides et ont été effacés.",
+  "OpenCode service version {0} has not been tested with this extension (tested versions: 2.0.x to 2.3.x). Some features may not work as expected.": "La version {0} du service OpenCode n’a pas été testée avec cette extension (versions testées : 2.0.x à 2.3.x). Certaines fonctionnalités peuvent ne pas fonctionner comme prévu.",
+  "Optional features unavailable with this OpenCode service: {0}.": "Fonctionnalités facultatives indisponibles avec ce service OpenCode : {0}.",
+  "Could not stop the OpenCode service: {0}": "Impossible d’arrêter le service OpenCode : {0}",
+  "Start the OpenCode service": "Démarrer le service OpenCode",
+  "Stop the OpenCode service": "Arrêter le service OpenCode",
+  "Starting the OpenCode service": "Démarrage du service OpenCode",
+  "Stopping the OpenCode service": "Arrêt du service OpenCode",
+  "OpenCode service is managed externally": "Le service OpenCode est géré à l’extérieur"
 }

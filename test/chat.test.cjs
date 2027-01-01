@@ -75,7 +75,8 @@ function setup(locale = "en", reviewBehavior = "automatic") {
     "quick-review-keep", "quick-review-open",
     "copy-status", "attachments", "attachment-status",
     "context-menu", "attach-active", "attach-files", "attach-terminal", "file-picker", "file-suggestions",
-    "fork", "compact", "export", "archive", "history-search", "history-archived-toggle", "history-more", "usage"];
+    "fork", "compact", "export", "archive", "history-search", "history-archived-toggle", "history-more", "usage",
+    "service-toggle", "service-notice", "service-error", "service-error-text", "service-install", "service-diagnostics"];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
   elements["history-delete-icon"].content = { cloneNode: () => new Element() };
   elements["file-suggestions"].hidden = true;
@@ -137,7 +138,11 @@ function setup(locale = "en", reviewBehavior = "automatic") {
     restoreFileChanges: "Restore file changes", restoreFileChangesFor: "Restore file changes: {0}",
     undoBlockChanges: "Undo block changes", undoBlockChangesFor: "Undo block changes: {0}, {1}",
     usageTokens: "{0} tokens", usageContext: "Context: {0}", usageContextLimit: "Context: {0} / {1} ({2})",
-    compacting: "Compacting...", editMessage: "Edit", noHistoryMatches: "No matching conversations."
+    compacting: "Compacting...", editMessage: "Edit", noHistoryMatches: "No matching conversations.",
+    serviceStart: "Start the OpenCode service", serviceStop: "Stop the OpenCode service",
+    serviceStarting: "Starting the OpenCode service", serviceStopping: "Stopping the OpenCode service",
+    serviceUnmanaged: "OpenCode service is managed externally", serviceInstall: "Install OpenCode CLI",
+    serviceDiagnostics: "Show diagnostics"
   }).map(([key, value]) => [key, translate(value)]));
   let time = 15000;
   let tick;
@@ -422,6 +427,107 @@ test("model choices are shown and a failed change restores the previous model", 
   receive({ type: "modelChangeFailed" });
   assert.equal(elements.models.value, first);
   assert.equal(elements.submit.disabled, false);
+});
+
+test("model variants are rendered with distinct keys, labels, and selection", () => {
+  const { elements, posted, receive } = setup();
+  const base = '["provider","model"]';
+  const low = '["provider","model","low"]';
+  const high = '["provider","model","high"]';
+  receive({ type: "models", models: [
+    { key: base, id: "model", providerID: "provider", name: "Model" },
+    { key: low, id: "model", providerID: "provider", name: "Model", variant: "low" },
+    { key: high, id: "model", providerID: "provider", name: "Model", variant: "high" }
+  ] });
+  receive({ type: "modelSelection", key: base, label: "provider / model" });
+  assert.deepEqual(elements.models.children.slice(1).map(option => option.textContent),
+    ["provider / Model", "provider / Model (low)", "provider / Model (high)"]);
+  assert.deepEqual(elements.models.children.slice(1).map(option => option.value), [base, low, high]);
+  receive({ type: "modelSelection", key: high, label: "provider / model (high)" });
+  assert.equal(elements.models.value, high);
+  elements.models.value = low;
+  elements.models.listeners.change();
+  assert.equal(posted.at(-1).type, "model");
+  assert.equal(posted.at(-1).modelKey, low);
+});
+
+test("service controls reflect states, transitions, notices, and troubleshooting actions", () => {
+  const { elements, posted, receive } = setup();
+  const toggle = elements["service-toggle"];
+  const notice = elements["service-notice"];
+  const error = elements["service-error"];
+  assert.equal(toggle.getAttribute("data-state"), "stopped");
+  assert.equal(toggle.getAttribute("aria-label"), "Start the OpenCode service");
+  assert.equal(toggle.disabled, false);
+  assert.equal(toggle.getAttribute("aria-busy"), "false");
+  assert.equal(notice.hidden, true);
+  assert.equal(error.hidden, true);
+  assert.equal(elements["service-install"].hidden, true);
+  assert.equal(elements["service-diagnostics"].hidden, true);
+
+  toggle.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "service", action: "start" });
+  assert.equal(toggle.getAttribute("data-state"), "starting");
+  assert.equal(toggle.getAttribute("aria-label"), "Starting the OpenCode service");
+  assert.equal(toggle.getAttribute("aria-busy"), "true");
+  assert.equal(toggle.disabled, true);
+  toggle.click();
+  assert.equal(posted.filter(message => message.type === "service").length, 1, "Disabled transitions ignore clicks.");
+
+  receive({ type: "serviceState", state: "error", action: "start", error: "CLI not found",
+    help: ["install", "diagnostics"] });
+  assert.equal(toggle.getAttribute("data-state"), "error");
+  assert.equal(toggle.getAttribute("aria-label"), "Start the OpenCode service");
+  assert.equal(toggle.disabled, false);
+  assert.equal(error.hidden, false);
+  assert.equal(elements["service-error-text"].textContent, "CLI not found");
+  assert.equal(elements["service-install"].hidden, false);
+  assert.equal(elements["service-diagnostics"].hidden, false);
+  elements["service-install"].click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "serviceHelp", action: "install" });
+  elements["service-diagnostics"].click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "serviceHelp", action: "diagnostics" });
+
+  receive({ type: "serviceNotice", message: "Version warning" });
+  assert.equal(notice.textContent, "Version warning");
+  assert.equal(notice.hidden, false);
+  receive({ type: "serviceState", state: "connected", action: "stop" });
+  assert.equal(toggle.getAttribute("data-state"), "connected");
+  assert.equal(toggle.getAttribute("aria-label"), "Stop the OpenCode service");
+  assert.equal(toggle.disabled, false);
+  assert.equal(error.hidden, true);
+  assert.equal(elements["service-install"].hidden, true);
+  assert.equal(elements["service-diagnostics"].hidden, true);
+  assert.equal(notice.textContent, "Version warning");
+  toggle.click();
+  assert.deepEqual({ ...posted.at(-1) }, { type: "service", action: "stop" });
+  assert.equal(toggle.getAttribute("data-state"), "stopping");
+  assert.equal(toggle.getAttribute("aria-label"), "Stopping the OpenCode service");
+  assert.equal(toggle.disabled, true);
+
+  receive({ type: "serviceNotice" });
+  receive({ type: "serviceState", state: "unmanaged", reason: "Custom endpoint configured" });
+  assert.equal(toggle.getAttribute("data-state"), "unmanaged");
+  assert.equal(toggle.getAttribute("aria-label"), "OpenCode service is managed externally");
+  assert.equal(toggle.disabled, true);
+  assert.equal(toggle.getAttribute("aria-disabled"), "true");
+  assert.equal(notice.textContent, "Custom endpoint configured");
+  assert.equal(notice.hidden, false);
+  toggle.click();
+  assert.equal(posted.filter(message => message.type === "service").length, 2);
+});
+
+test("service control labels are localized in French", () => {
+  const { elements, receive } = setup("fr");
+  const toggle = elements["service-toggle"];
+  assert.equal(toggle.getAttribute("aria-label"), "Démarrer le service OpenCode");
+  receive({ type: "serviceState", state: "connected", action: "stop" });
+  assert.equal(toggle.getAttribute("aria-label"), "Arrêter le service OpenCode");
+  receive({ type: "serviceState", state: "starting" });
+  assert.equal(toggle.getAttribute("aria-label"), "Démarrage du service OpenCode");
+  receive({ type: "serviceState", state: "unmanaged", reason: "Point de terminaison personnalisé" });
+  assert.equal(toggle.getAttribute("aria-label"), "Le service OpenCode est géré à l’extérieur");
+  assert.equal(elements["service-notice"].textContent, "Point de terminaison personnalisé");
 });
 
 test("composer modes share the header selection and wait for confirmation", () => {

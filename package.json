@@ -3,7 +3,7 @@
   "displayName": "OpenCode Prompt GUI",
   "icon": "media/marketplace-icon.png",
   "description": "%extension.description%",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "publisher": "gtiazara",
   "private": true,
   "license": "MIT",
@@ -27,6 +27,9 @@
     "onCommand:opencodeCompanion.open",
     "onView:opencodeCompanion.chat"
   ],
+  "capabilities": {
+    "virtualWorkspaces": true
+  },
   "contributes": {
     "configuration": {
       "title": "%configuration.title%",

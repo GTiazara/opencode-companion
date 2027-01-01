@@ -581,7 +581,7 @@ test("chat handles file drops, interruption, cumulative review across conversati
       } }
     });
 
-    const stop = chat.getByRole("button", { name: "Stop" });
+    const stop = chat.getByRole("button", { name: "Stop", exact: true });
     await stop.waitFor();
     await input.fill("/rev");
     const commandSuggestion = chat.getByRole("button", { name: /\/review/ });

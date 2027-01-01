@@ -8,7 +8,10 @@ import { conversationMarkdown } from "./conversationExport.js";
 import { contextTokens, usageTotals, type UsageTotals } from "./conversationUsage.js";
 
 import { isMissingApi, OpenCodeGateway, subscribeWithReconnect } from "./openCodeGateway.js";
-import { activeEditorAttachment, resolveExplorerFiles, resolveWorkspaceFile, searchWorkspaceFiles } from "./workspaceContext.js";
+import {
+  activeEditorAttachment, isLocalWorkspace, isMissingWorkspacePath, isWithinWorkspace, resolveExplorerFiles,
+  resolveWorkspaceFile, sameWorkspaceUri, searchWorkspaceFiles
+} from "./workspaceContext.js";
 import { captureNextTerminalOutput } from "./terminalOutput.js";
 import {
   ChangeDiff, conversationChanges, type FileChange, nextPromptID, prepareRevert, responseIDsByPrompt, responseSnapshots,
@@ -20,7 +23,8 @@ import {
 } from "./ignoredChanges.js";
 import { isIncoming, type Incoming, type Outgoing, type Execution, type FormAnswer, type FormField } from "../media/chatProtocol.js";
 import { validateFormAnswer } from "./agentForms.js";
-import { isProviderAuthenticationError, type ServiceManager } from "./serviceManager.js";
+import { isProviderAuthenticationError, type CapabilityName, type ServiceManager } from "./serviceManager.js";
+import { confirmServiceStop, type ServiceActions } from "./serviceActions.js";
 const isRunning = (execution?: Execution) => execution?.state === "running" || execution?.state === "retrying";
 const maxAttachments = 8;
 const maxDroppedFileBytes = 1_000_000;
@@ -41,23 +45,39 @@ type IgnoredPending = {
 };
 
 function modelKey(model: ModelRef): string {
-  return JSON.stringify([model.providerID, model.id]);
+  return model.variant ? JSON.stringify([model.providerID, model.id, model.variant]) : JSON.stringify([model.providerID, model.id]);
 }
 
-function workspaceKey(directory: string): string {
-  const workspace = resolve(directory);
+function modelVariants(model: { variants?: unknown }): string[] {
+  if (!Array.isArray(model.variants)) return [];
+  const seen = new Set<string>();
+  const variants: string[] = [];
+  for (const entry of model.variants) {
+    const id = typeof entry === "string" ? entry
+      : entry && typeof entry === "object" && "id" in entry && typeof entry.id === "string" ? entry.id : undefined;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    variants.push(id);
+  }
+  return variants;
+}
+
+function workspaceKey(directory: string | vscode.Uri): string {
+  if (typeof directory !== "string" && directory.scheme !== "file") return encodeURIComponent(directory.toString());
+  const path = typeof directory === "string" ? directory : directory.fsPath;
+  const workspace = resolve(path);
   return encodeURIComponent(process.platform === "win32" ? workspace.toLowerCase() : workspace);
 }
 
-function reviewStateKey(directory: string, sessionID: string): string {
+function reviewStateKey(directory: string | vscode.Uri, sessionID: string): string {
   return `change-review:${workspaceKey(directory)}:${encodeURIComponent(sessionID)}`;
 }
 
-function stagedRevertKey(directory: string): string {
+function stagedRevertKey(directory: string | vscode.Uri): string {
   return `staged-revert:${workspaceKey(directory)}`;
 }
 
-function reviewRestoresKey(directory: string): string {
+function reviewRestoresKey(directory: string | vscode.Uri): string {
   return `review-restores:${workspaceKey(directory)}`;
 }
 
@@ -92,7 +112,7 @@ function validateReviewRestores(value: unknown): Map<string, Map<string, string>
   return restores;
 }
 
-function conversationDraftsKey(directory: string): string {
+function conversationDraftsKey(directory: string | vscode.Uri): string {
   return `conversation-drafts:${workspaceKey(directory)}`;
 }
 
@@ -252,6 +272,10 @@ export class Chat {
   private undoablePrompt?: string;
   private refreshing?: Promise<void>;
   private readonly messageListener: vscode.Disposable;
+  private readonly serviceListener: () => void;
+  private readonly workspaceUri: vscode.Uri;
+  private serviceStoppedFlag = false;
+  private serviceChanging = false;
   private readonly usage = new Map<string, UsageTotals>();
   private readonly contexts = new Map<string, number>();
   private readonly compacting = new Set<string>();
@@ -262,10 +286,16 @@ export class Chat {
   constructor(
     private readonly webview: vscode.Webview, private readonly directory: string, private readonly diff: ChangeDiff,
     private readonly panel: { readonly visible: boolean } | undefined, private readonly reviewStorage: vscode.Memento,
-    private readonly workspaceStorage: vscode.Memento, private readonly serviceManager: ServiceManager
+    private readonly workspaceStorage: vscode.Memento, private readonly serviceManager: ServiceManager,
+    directoryUri?: vscode.Uri, private readonly serviceActions?: ServiceActions
   ) {
+    this.workspaceUri = directoryUri ?? vscode.Uri.file(directory);
     this.loadReviewState();
     this.loadConversationState();
+    this.serviceListener = serviceManager.onDidChange(() => {
+      this.postServiceState();
+      this.postServiceNotice();
+    });
     this.messageListener = webview.onDidReceiveMessage((message: unknown) => {
       if (!isIncoming(message)) {
         this.error(new Error(vscode.l10n.t("Invalid chat request.")));
@@ -299,14 +329,30 @@ export class Chat {
     this.abort.abort();
     this.eventAbort.abort();
     this.messageListener.dispose();
+    this.serviceListener();
   }
 
   private post(message: Outgoing): void {
     if (!this.disposed) void this.webview.postMessage(message);
   }
 
+  private postServiceState(): void {
+    if (this.disposed) return;
+    this.post({ type: "serviceState", ...this.serviceManager.getState() });
+  }
+
+  private postServiceNotice(): void {
+    if (this.disposed) return;
+    const message = this.serviceManager.getNotice();
+    this.post({ type: "serviceNotice", ...(message ? { message } : {}) });
+  }
+
+  private snapshotIgnored(): Promise<IgnoredSnapshot | undefined> {
+    return isLocalWorkspace(this.workspaceUri) ? snapshotIgnoredFiles(this.directory) : Promise.resolve(undefined);
+  }
+
   private loadReviewState(): void {
-    const stagedKey = stagedRevertKey(this.directory);
+    const stagedKey = stagedRevertKey(this.workspaceUri);
     const staged = this.workspaceStorage.get<unknown>(stagedKey);
     if (staged !== undefined) {
       const turns = validateStagedTurns(staged);
@@ -317,7 +363,7 @@ export class Chat {
         this.clearWorkspaceState(stagedKey);
       }
     }
-    const restoresKey = reviewRestoresKey(this.directory);
+    const restoresKey = reviewRestoresKey(this.workspaceUri);
     const restores = this.workspaceStorage.get<unknown>(restoresKey);
     if (restores !== undefined) {
       const valid = validateReviewRestores(restores);
@@ -331,7 +377,7 @@ export class Chat {
   }
 
   private loadConversationState(): void {
-    const key = conversationDraftsKey(this.directory);
+    const key = conversationDraftsKey(this.workspaceUri);
     const stored = this.workspaceStorage.get<unknown>(key);
     if (stored === undefined) return;
     const parsed = validateConversationState(stored);
@@ -357,7 +403,7 @@ export class Chat {
 
   private persistConversationState(): Promise<void> {
     this.draftsDirty = false;
-    const key = conversationDraftsKey(this.directory);
+    const key = conversationDraftsKey(this.workspaceUri);
     const value = this.serializeConversationState();
     this.conversationPersist = this.conversationPersist.catch(() => undefined).then(async () => {
       try {
@@ -417,7 +463,7 @@ export class Chat {
   private async persistStagedTurns(): Promise<void> {
     this.stagedTurnsDirty = false;
     try {
-      await this.workspaceStorage.update(stagedRevertKey(this.directory),
+      await this.workspaceStorage.update(stagedRevertKey(this.workspaceUri),
         this.stagedTurns.size ? Object.fromEntries(this.stagedTurns) : undefined);
     } catch (error) {
       this.stagedTurnsDirty = true;
@@ -427,7 +473,7 @@ export class Chat {
 
   private async persistReviewRestores(): Promise<void> {
     try {
-      await this.workspaceStorage.update(reviewRestoresKey(this.directory),
+      await this.workspaceStorage.update(reviewRestoresKey(this.workspaceUri),
         this.reviewRestores.size
           ? Object.fromEntries([...this.reviewRestores].map(([sessionID, files]) => [sessionID, Object.fromEntries(files)]))
           : undefined);
@@ -489,8 +535,74 @@ export class Chat {
   }
 
   refreshOnReveal(): void {
-    if (!this.ready || this.refreshing || this.disposed) return;
+    if (!this.ready || this.disposed) return;
+    this.postServiceState();
+    this.postServiceNotice();
+    if (!this.client && this.serviceStoppedFlag && this.serviceManager.getState().state !== "connected") return;
+    if (this.refreshing) return;
     void this.refresh().catch(error => this.error(error));
+  }
+
+  serviceStarted(): void {
+    if (this.disposed) return;
+    this.serviceStoppedFlag = false;
+    this.reconnect();
+    this.postServiceState();
+    this.postServiceNotice();
+  }
+
+  serviceStopped(): void {
+    if (this.disposed) return;
+    this.serviceStoppedFlag = true;
+    this.eventAbort.abort();
+    this.eventAbort = new AbortController();
+    this.client = undefined;
+    this.serviceManager.setEventStream("not started");
+    this.refreshVersion++;
+    this.executions.clear();
+    this.stopping.clear();
+    this.compacting.clear();
+    this.inboxItems.clear();
+    this.inboxAvailable = false;
+    this.inboxVersion++;
+    if (this.sessionID) this.postExecution(this.sessionID);
+    this.post({ type: "status", message: vscode.l10n.t("OpenCode service stopped.") });
+    this.postServiceState();
+    this.postServiceNotice();
+  }
+
+  private async handleService(action: "start" | "stop"): Promise<void> {
+    if (this.serviceChanging) return;
+    if (!this.serviceManager.canManageLocalService()) {
+      this.postServiceState();
+      this.postServiceNotice();
+      return;
+    }
+    this.serviceChanging = true;
+    try {
+      if (action === "start") {
+        try {
+          await this.serviceManager.start();
+          this.serviceStarted();
+        } catch {
+          // The service state carries the localized error and help actions.
+        }
+      } else {
+        try {
+          const details = await this.serviceManager.diagnose();
+          if (details.connection !== "connected") return;
+          if (!await confirmServiceStop(details.endpoint ?? "")) return;
+          await this.serviceManager.stop();
+          this.serviceStopped();
+        } catch {
+          // The service state carries the localized error and help actions.
+        }
+      }
+    } finally {
+      this.serviceChanging = false;
+      this.postServiceState();
+      this.postServiceNotice();
+    }
   }
 
   private refresh(): Promise<void> {
@@ -527,7 +639,11 @@ export class Chat {
   private async connect(): Promise<void> {
     const endpoint = await this.serviceManager.endpointForChat();
     if (!endpoint) throw new Error(vscode.l10n.t("OpenCode service not found or incompatible. Run 'OpenCode Prompt GUI: Start or Check Service', or use 'OpenCode Prompt GUI: Install OpenCode CLI' for setup help."));
-    this.client = await OpenCodeGateway.fromEndpoint(endpoint, this.directory);
+    const gateway = await OpenCodeGateway.fromEndpoint(endpoint, this.directory);
+    this.client = gateway;
+    for (const [name, available] of Object.entries(gateway.probeCapabilities())) {
+      this.serviceManager.noteCapability(name as CapabilityName, available ? "available" : "unavailable");
+    }
   }
 
   private getClient(): OpenCodeGateway {
@@ -712,18 +828,34 @@ export class Chat {
   private async listModels(): Promise<void> {
     const client = this.getClient();
     const [result, defaultResult] = await client.listModels();
-    const models = result.data.filter(model => model.enabled).map(model => ({
-      key: modelKey(model),
-      name: model.name,
-      providerID: model.providerID,
-      id: model.id
-    })).sort((a, b) => `${a.providerID}/${a.name}`.localeCompare(`${b.providerID}/${b.name}`));
-    this.models = new Map(models.map(model => [model.key, { id: model.id, providerID: model.providerID }]));
-    this.modelLimits = new Map(result.data.flatMap(model => {
+    const active = result.data.filter(model => model.enabled);
+    type ModelEntry = { key: string; name: string; providerID: string; id: string; variant?: string };
+    const entries: ModelEntry[] = active.flatMap((model): ModelEntry[] => {
+      const base = { id: model.id, providerID: model.providerID };
+      return [
+        { key: modelKey(base), name: model.name, providerID: model.providerID, id: model.id },
+        ...modelVariants(model).map(variant => ({
+          key: modelKey({ ...base, variant }), name: model.name, providerID: model.providerID, id: model.id, variant
+        }))
+      ];
+    }).sort((a, b) => `${a.providerID}/${a.name}`.localeCompare(`${b.providerID}/${b.name}`) ||
+      Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
+      (a.variant ?? "").localeCompare(b.variant ?? ""));
+    const models = entries;
+    const ref = (source: { id: string; providerID: string; variant?: string }): ModelRef =>
+      source.variant ? { id: source.id, providerID: source.providerID, variant: source.variant }
+        : { id: source.id, providerID: source.providerID };
+    this.models = new Map(models.map(model => [model.key, ref(model)]));
+    this.modelLimits = new Map(active.flatMap(model => {
       const limit = model.limit?.context;
-      return Number.isSafeInteger(limit) && limit > 0 ? [[modelKey(model), limit] as const] : [];
+      if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+      const base = { id: model.id, providerID: model.providerID };
+      return [
+        [modelKey(base), limit] as const,
+        ...modelVariants(model).map(variant => [modelKey({ ...base, variant }), limit] as const)
+      ];
     }));
-    this.fallbackModel = defaultResult.data ? { id: defaultResult.data.id, providerID: defaultResult.data.providerID } : undefined;
+    this.fallbackModel = defaultResult.data ? ref(defaultResult.data) : undefined;
     this.updateDefaultModel();
     if (!this.selectedModel) this.selectedModel = this.defaultModel;
     this.post({ type: "models", models });
@@ -742,7 +874,9 @@ export class Chat {
     this.post({
       type: "modelSelection",
       key: this.selectedModel ? modelKey(this.selectedModel) : "",
-      label: this.selectedModel ? `${this.selectedModel.providerID} / ${this.selectedModel.id}` : ""
+      label: this.selectedModel
+        ? `${this.selectedModel.providerID} / ${this.selectedModel.id}${this.selectedModel.variant ? ` (${this.selectedModel.variant})` : ""}`
+        : ""
     });
     if (this.sessionID) this.postUsage(this.sessionID);
   }
@@ -782,7 +916,7 @@ export class Chat {
     if (!pending || !pending.ended || this.disposed) return;
     let after = pending.after;
     if (!after) {
-      after = await snapshotIgnoredFiles(this.directory);
+      after = await this.snapshotIgnored();
       if (!after) {
         if (this.ignoredPending.get(sessionID) === pending) this.ignoredPending.delete(sessionID);
         return;
@@ -866,7 +1000,7 @@ export class Chat {
       if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return;
       const previousPromptID = this.lastPrompt?.sessionID === sessionID && this.lastPrompt.id
         ? this.lastPrompt.id : undefined;
-      const baseline = await snapshotIgnoredFiles(this.directory);
+      const baseline = await this.snapshotIgnored();
       if (!baseline || this.disposed || this.ignoredPending.has(sessionID)) return;
       if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return;
       this.ignoredPending.set(sessionID, {
@@ -1004,7 +1138,8 @@ export class Chat {
         throw new Error(vscode.l10n.t("Select the latest completed turn in a trusted folder before changing its files."));
       }
 
-      if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === "file")) {
+      if (vscode.workspace.textDocuments.some(document => document.isDirty &&
+          isWithinWorkspace(this.workspaceUri, document.uri))) {
         throw new Error(vscode.l10n.t("Save your open files before undoing or restoring changes."));
       }
     };
@@ -1092,7 +1227,7 @@ export class Chat {
       if (!restores.size) this.reviewRestores.delete(sessionID);
       if (changed) await this.persistReviewRestores();
     }
-    const decisions = new Set(this.reviewStorage.get<string[]>(reviewStateKey(this.directory, sessionID), []));
+    const decisions = new Set(this.reviewStorage.get<string[]>(reviewStateKey(this.workspaceUri, sessionID), []));
     this.post({
       type: "conversationChanges", sessionID,
       files: [...files.values()].map(file => ({
@@ -1113,7 +1248,7 @@ export class Chat {
 
   private async setAllReviewDecisions(sessionID: string, reviewed: boolean): Promise<void> {
     const files = await this.ensureReviewFiles(sessionID);
-    const key = reviewStateKey(this.directory, sessionID);
+    const key = reviewStateKey(this.workspaceUri, sessionID);
     const decisions = new Set(this.reviewStorage.get<string[]>(key, []));
     for (const file of files.values()) {
       const ids = [file.id, ...(typeof file.diff === "string" ? [] : file.diff.blocks.map(block => block.id))];
@@ -1134,7 +1269,7 @@ export class Chat {
     if (target === "file" ? id !== filePath : typeof file.diff === "string" || !file.diff.blocks.some(block => block.id === id)) {
       throw new Error(vscode.l10n.t("This review item is no longer available."));
     }
-    const key = reviewStateKey(this.directory, sessionID);
+    const key = reviewStateKey(this.workspaceUri, sessionID);
     const decisions = new Set(this.reviewStorage.get<string[]>(key, []));
     const itemID = target === "file" ? file.id : id;
     if (reviewed) decisions.add(itemID);
@@ -1155,9 +1290,21 @@ export class Chat {
   }
 
   private async reviewFileUri(path: string, create: boolean, conflict: string): Promise<vscode.Uri> {
-    const file = resolveWorkspaceFile(this.directory, path);
+    const file = resolveWorkspaceFile(this.workspaceUri, path);
     if (!file) throw new Error(vscode.l10n.t("The file is outside the selected workspace."));
     const unsafe = vscode.l10n.t("The file cannot be safely resolved within the selected workspace.");
+    if (!isLocalWorkspace(this.workspaceUri)) {
+      if (!create) {
+        try {
+          const info = await vscode.workspace.fs.stat(file.uri);
+          if (typeof info.type === "number" && (info.type & 1) === 0) throw new Error(unsafe);
+        } catch (error) {
+          if (isMissingWorkspacePath(error)) throw new Error(conflict, { cause: error });
+          throw error;
+        }
+      }
+      return file.uri;
+    }
     try {
       const [root, parent] = await Promise.all([realpath(this.directory), realpath(dirname(file.uri.fsPath))]);
       if (relative(resolve(root, path), resolve(parent, basename(file.uri.fsPath)))) throw new Error(unsafe);
@@ -1172,9 +1319,35 @@ export class Chat {
   private async applyReviewFile(
     uri: vscode.Uri, create: boolean, content: string, conflict: string, label: string, validate: () => void
   ): Promise<void> {
+    const document = vscode.workspace.textDocuments.find(doc => sameWorkspaceUri(doc.uri, uri));
+    if (!isLocalWorkspace(this.workspaceUri)) {
+      let disk: Uint8Array | undefined;
+      let exists = false;
+      if (create) {
+        try {
+          await vscode.workspace.fs.stat(uri);
+          exists = true;
+        } catch (error) {
+          if (!isMissingWorkspacePath(error)) throw error;
+        }
+      } else {
+        disk = await vscode.workspace.fs.readFile(uri);
+      }
+      validate();
+      if (document?.isDirty) throw new Error(conflict);
+      if (create) {
+        if (exists) throw new Error(conflict);
+        await vscode.workspace.fs.writeFile(uri, Buffer.from(content));
+        return;
+      }
+      if (!disk || !Buffer.from(disk).equals(Buffer.from(content)) || (document &&
+          document.getText() !== withLineEnding(content, document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n"))) {
+        throw new Error(conflict);
+      }
+      await vscode.workspace.fs.delete(uri, { useTrash: false });
+      return;
+    }
     const disk = create ? undefined : await readFile(uri.fsPath);
-    const document = vscode.workspace.textDocuments.find(doc =>
-      doc.uri.scheme === "file" && !relative(doc.uri.fsPath, uri.fsPath));
     validate();
     if (document?.isDirty) throw new Error(conflict);
     if (create) {
@@ -1258,7 +1431,9 @@ export class Chat {
     } else {
       const document = await vscode.workspace.openTextDocument(uri);
       const editor = await vscode.window.showTextDocument(document);
-      const disk = await readFile(uri.fsPath, "utf8");
+      const disk = isLocalWorkspace(this.workspaceUri)
+        ? await readFile(uri.fsPath, "utf8")
+        : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8");
       validate();
       let stale = false;
       const applied = await editor.edit(builder => {
@@ -1538,7 +1713,7 @@ export class Chat {
   }
 
   private async attachActiveEditor(): Promise<void> {
-    const editor = activeEditorAttachment(this.directory);
+    const editor = activeEditorAttachment(this.workspaceUri);
     if (!editor) throw new Error(vscode.l10n.t("Open a file in the selected workspace first."));
     const file = editor.inlineContent === undefined
       ? { uri: editor.uri, source: { type: "uri" as const, uri: editor.uri }, name: editor.path }
@@ -1554,7 +1729,7 @@ export class Chat {
   }
 
   private async attachWorkspaceFile(path: string): Promise<void> {
-    const file = resolveWorkspaceFile(this.directory, path);
+    const file = resolveWorkspaceFile(this.workspaceUri, path);
     if (!file) throw new Error(vscode.l10n.t("The file is outside the selected workspace."));
     await vscode.workspace.fs.stat(file.uri);
     this.addAttachment({
@@ -1581,7 +1756,7 @@ export class Chat {
     };
     this.assertContextSession(sessionID);
     checkCapacity();
-    const files = await resolveExplorerFiles(this.directory, uris, maxDroppedFileBytes);
+    const files = await resolveExplorerFiles(this.workspaceUri, uris, maxDroppedFileBytes);
     this.assertContextSession(sessionID);
     checkCapacity();
     for (const { path, uri } of files) {
@@ -1600,7 +1775,7 @@ export class Chat {
   }
 
   private async openWorkspaceFile(path: string, line: number): Promise<void> {
-    const file = resolveWorkspaceFile(this.directory, path);
+    const file = resolveWorkspaceFile(this.workspaceUri, path);
     if (!file) throw new Error(vscode.l10n.t("This link does not point to a file in the selected workspace."));
     try {
       await vscode.workspace.fs.stat(file.uri);
@@ -1728,6 +1903,8 @@ export class Chat {
       }
       this.ready = true;
       this.postSettings();
+      this.postServiceState();
+      this.postServiceNotice();
       try {
         await this.refresh();
       } finally {
@@ -1763,7 +1940,7 @@ export class Chat {
       }
     } else if (message.type === "searchFiles") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before searching workspace files."));
-      const paths = await searchWorkspaceFiles(this.directory, message.query);
+      const paths = await searchWorkspaceFiles(this.workspaceUri, message.query);
       this.post({ type: "fileSuggestions", query: message.query, paths });
     } else if (message.type === "searchCommands") {
       if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before searching commands."));
@@ -1914,7 +2091,7 @@ export class Chat {
           throw new Error(vscode.l10n.t("The conversation is no longer in the history; deletion was cancelled."));
         }
         await this.getClient().removeSession(sessionID);
-        await this.reviewStorage.update(reviewStateKey(this.directory, sessionID), undefined);
+        await this.reviewStorage.update(reviewStateKey(this.workspaceUri, sessionID), undefined);
         await this.forgetSession(sessionID);
         await this.listSessions();
       } finally {
@@ -2016,7 +2193,7 @@ export class Chat {
           directPending = await this.trackIgnoredStart(sessionID, async () => {
             if (this.disposed || this.ignoredPending.has(sessionID)) return undefined;
             if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return undefined;
-            const baseline = await snapshotIgnoredFiles(this.directory);
+            const baseline = await this.snapshotIgnored();
             if (!baseline || this.disposed || this.ignoredPending.has(sessionID)) return undefined;
             if (!this.sessions.has(sessionID) && sessionID !== this.sessionID) return undefined;
             const pending: IgnoredPending = {
@@ -2198,6 +2375,11 @@ export class Chat {
       } finally {
         this.changingAgent = false;
       }
+    } else if (message.type === "service") {
+      await this.handleService(message.action);
+    } else if (message.type === "serviceHelp") {
+      if (message.action === "install") await this.serviceActions?.install();
+      else await this.serviceActions?.diagnostics();
     } else if (message.type === "rename") {
       try {
         if (!vscode.workspace.isTrusted) throw new Error(vscode.l10n.t("Trust this folder before renaming a conversation."));

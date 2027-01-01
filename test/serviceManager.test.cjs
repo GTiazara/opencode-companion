@@ -303,6 +303,128 @@ test("stop reports when no compatible local service is running", async () => {
   assert.equal(calls.stop.length, 0);
 });
 
+test("service state transitions notify listeners, serialize operations, and expose tested-version notices", async () => {
+  const { ServiceManager, output } = load({ cliPath: missingCli() });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let running = false;
+  const calls = fakeModules({
+    discover: async () => running ? { url: "http://127.0.0.1:4096" } : undefined,
+    ensure: async () => {
+      await gate;
+      running = true;
+      return { url: "http://127.0.0.1:4096" };
+    },
+    info: { version: "2.6.3", pid: 77, urls: [], paths: { tmp: "/tmp" } },
+    stop: () => { running = false; }
+  });
+  const manager = new ServiceManager("2.3.2", output);
+  const states = [];
+  const off = manager.onDidChange(() => states.push(manager.getState().state));
+  assert.deepEqual(manager.getState(), { state: "stopped", action: "start" });
+  assert.equal(manager.getNotice(), undefined);
+
+  const first = manager.start();
+  const second = manager.start();
+  assert.equal(first, second, "Concurrent starts share one operation.");
+  assert.equal(manager.getState().state, "starting");
+  let stopResolved = false;
+  const stopping = manager.stop().then(value => { stopResolved = true; return value; });
+  await Promise.resolve();
+  assert.equal(stopResolved, false, "Stop waits for the queued start.");
+  assert.equal(calls.stop.length, 0);
+  assert.equal(manager.getState().state, "starting");
+
+  release();
+  assert.deepEqual(await first, { url: "http://127.0.0.1:4096" });
+  assert.equal(calls.ensure.length, 1);
+  assert.equal(await stopping, true);
+  assert.deepEqual(states, ["starting", "connected", "stopping", "stopped"]);
+  assert.deepEqual(manager.getState(), { state: "stopped", action: "start" });
+  assert.equal(manager.getVersion(), undefined);
+  assert.equal(manager.getNotice(), undefined);
+
+  running = true;
+  const connectedManager = new ServiceManager("2.3.2", output);
+  fakeModules({
+    discover: async () => ({ url: "http://127.0.0.1:4096" }),
+    info: { version: "2.6.3", pid: 77, urls: [], paths: { tmp: "/tmp" } },
+    stop: () => { running = false; }
+  });
+  await connectedManager.endpointForChat();
+  assert.deepEqual(connectedManager.getState(), { state: "connected", action: "stop" });
+  assert.equal(connectedManager.getVersion(), "2.6.3");
+  assert.match(connectedManager.getNotice(), /2\.6\.3 has not been tested/);
+  connectedManager.noteCapability("Diffs", "unavailable");
+  assert.match(connectedManager.getNotice(), /Optional features unavailable with this OpenCode service: Diffs\./);
+  assert.match(connectedManager.getNotice(), /2\.6\.3 has not been tested/);
+  connectedManager.noteCapability("Diffs", "available");
+  assert.doesNotMatch(connectedManager.getNotice(), /Optional features/);
+  connectedManager.setEventStream("connected");
+  await connectedManager.stop();
+  assert.equal(connectedManager.getState().state, "stopped");
+  assert.equal(connectedManager.getNotice(), undefined);
+  assert.equal(connectedManager.getVersion(), undefined);
+  off();
+});
+
+test("service notices surface unavailable capabilities only while connected", async () => {
+  const { ServiceManager, output } = load({ cliPath: missingCli() });
+  fakeModules({
+    discover: async () => ({ url: "http://127.0.0.1:4096" }),
+    info: { version: "2.3.2", pid: 77, urls: [], paths: { tmp: "/tmp" } }
+  });
+  const manager = new ServiceManager("2.3.2", output);
+  manager.noteCapability("Forms", "unavailable");
+  assert.equal(manager.getNotice(), undefined, "Stopped services do not display connection notices.");
+  await manager.endpointForChat();
+  assert.match(manager.getNotice(), /Optional features unavailable with this OpenCode service: Forms\./);
+  manager.noteCapability("Forms", "available");
+  manager.noteCapability("Message queue", "unavailable");
+  assert.match(manager.getNotice(), /Message queue/);
+  manager.noteCapability("Message queue", "unknown");
+  assert.equal(manager.getNotice(), undefined);
+});
+
+test("failed start and stop keep accurate states and localized errors", async () => {
+  const { ServiceManager, output } = load({ cliPath: missingCli() });
+  fakeModules({
+    discover: async () => ({ url: "http://127.0.0.1:4096" }),
+    info: { version: "2.3.2", pid: 77, urls: [], paths: { tmp: "/tmp" } },
+    ensure: async () => { throw new Error("CLI not found"); },
+    stop: async () => { throw new Error("Stop refused"); }
+  });
+  const errorManager = new ServiceManager("2.3.2", output);
+  await assert.rejects(errorManager.start(), /CLI not found/);
+  assert.deepEqual(errorManager.getState(), {
+    state: "error", action: "start", error: "CLI not found", help: ["install", "diagnostics"]
+  });
+  assert.equal(errorManager.getVersion(), undefined);
+  assert.equal(errorManager.getNotice(), undefined);
+
+  const manager = new ServiceManager("2.3.2", output);
+  await manager.endpointForChat();
+  await assert.rejects(manager.stop(), /Could not stop the OpenCode service: Stop refused/);
+  assert.deepEqual(manager.getState(), {
+    state: "connected", action: "stop",
+    error: "Could not stop the OpenCode service: Stop refused", help: ["diagnostics"]
+  });
+  assert.equal(manager.getVersion(), "2.3.2");
+  assert.equal(await manager.diagnose().then(result => result.connection), "connected");
+});
+
+test("custom endpoints expose a non-manageable state with an explanation", async () => {
+  const { ServiceManager, output } = load({ cliPath: missingCli(), endpoint: "http://localhost:4096" });
+  fakeModules();
+  const manager = new ServiceManager("2.3.2", output);
+  assert.deepEqual(manager.getState(), {
+    state: "unmanaged",
+    reason: "A custom endpoint is configured. The extension cannot start or stop that service."
+  });
+  await assert.rejects(manager.start(), /custom endpoint is configured/);
+  await assert.rejects(manager.stop(), /custom endpoint is configured/);
+});
+
 test("diagnostic report is localized, includes capabilities, and hides credentials from errors", () => {
   const en = load({}, "en");
   const errorUrl = new URL("http://example.com:4096/api");

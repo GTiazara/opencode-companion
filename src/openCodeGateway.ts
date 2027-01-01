@@ -91,6 +91,13 @@ export function supportsOpenCodeVersion(version: string): boolean {
   return BigInt(match[1]!) >= 2n;
 }
 
+export function isTestedOpenCodeVersion(version: string): boolean {
+  if (!supportsOpenCodeVersion(version)) return false;
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!match) return false;
+  return BigInt(match[1]!) === 2n && BigInt(match[2]!) <= 3n;
+}
+
 export class OpenCodeGateway {
   constructor(private readonly sdk: OpenCodeClient, private readonly directory: string) {}
 
@@ -232,6 +239,14 @@ export class OpenCodeGateway {
   }
 
   subscribe(signal: AbortSignal) { return this.sdk.event.subscribe({ signal }); }
+
+  probeCapabilities(): Record<"Forms" | "Diffs" | "Message queue", boolean> {
+    return {
+      Forms: typeof this.sdk.session?.form?.list === "function",
+      Diffs: typeof this.sdk.session?.diff === "function",
+      "Message queue": typeof this.sdk.session?.inbox?.list === "function"
+    };
+  }
 }
 
 export async function* subscribeWithReconnect(

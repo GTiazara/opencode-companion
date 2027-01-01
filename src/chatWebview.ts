@@ -45,6 +45,13 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     newConversation: vscode.l10n.t("New conversation"),
     refresh: vscode.l10n.t("Refresh conversations and models"),
     refreshShort: vscode.l10n.t("Refresh"),
+    serviceStart: vscode.l10n.t("Start the OpenCode service"),
+    serviceStop: vscode.l10n.t("Stop the OpenCode service"),
+    serviceStarting: vscode.l10n.t("Starting the OpenCode service"),
+    serviceStopping: vscode.l10n.t("Stopping the OpenCode service"),
+    serviceUnmanaged: vscode.l10n.t("OpenCode service is managed externally"),
+    serviceInstall: vscode.l10n.t("Install OpenCode CLI"),
+    serviceDiagnostics: vscode.l10n.t("Show diagnostics"),
     responseChanges: vscode.l10n.t("Changed files"),
     noResponseChanges: vscode.l10n.t("No changed files for this response."),
     reviewChanges: vscode.l10n.t("Review conversation changes"),
@@ -188,7 +195,9 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${style}"></head>
     <body data-review-behavior="${reviewBehavior === "on-demand" ? "on-demand" : "automatic"}"><header><div class="heading">
     <div class="conversation-heading"><strong id="conversation-title">${escapeHtml(text.newConversation)}</strong>
-    <div class="status-line"><span class="status-dot" aria-hidden="true"></span><span id="status" role="status">${escapeHtml(text.connecting)}</span></div>
+    <div class="status-line"><span class="status-dot" aria-hidden="true"></span><span id="status" role="status">${escapeHtml(text.connecting)}</span>
+    <button id="service-toggle" type="button" class="icon-button service-toggle" data-state="stopped" aria-label="${escapeHtml(text.serviceStart)}" title="${escapeHtml(text.serviceStart)}">
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button></div>
     <div id="usage" class="usage-line" hidden></div></div>
     <div class="actions">
     <details id="history-menu" class="popover" name="chat-menu"><summary id="history-button" class="icon-button" title="${escapeHtml(text.history)}" aria-label="${escapeHtml(text.history)}">
@@ -217,6 +226,10 @@ export function renderChatWebview(webview: vscode.Webview, extensionUri: vscode.
     <button id="archive" class="menu-item" disabled>${escapeHtml(text.archive)}</button>
     <button id="delete" class="menu-item" disabled>${escapeHtml(text.deleteConversation)}</button>
     </div></details></div></div>
+    <div id="service-notice" class="service-notice" role="status" hidden></div>
+    <div id="service-error" class="service-error" role="alert" hidden><span id="service-error-text"></span>
+    <div class="service-error-actions"><button id="service-install" class="transcript-button" type="button" hidden>${escapeHtml(text.serviceInstall)}</button>
+    <button id="service-diagnostics" class="transcript-button" type="button" hidden>${escapeHtml(text.serviceDiagnostics)}</button></div></div>
     <div class="toolbar-row"><details id="agent-menu" class="agent-menu" name="chat-menu">
     <summary id="agent-picker" class="agent-picker" title="${escapeHtml(text.agent)}" aria-label="${escapeHtml(text.agent)}">
     <span class="agent-icon" aria-hidden="true">&#x2726;</span><span id="agent-name">${escapeHtml(text.loadingAgents)}</span><span class="agent-chevron" aria-hidden="true">&#x2304;</span></summary>
